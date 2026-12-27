@@ -8,7 +8,7 @@ import json
 import re
 import unicodedata
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 ALL_KINDS = ("조례", "규칙", "의회규칙", "훈령", "예규")
@@ -69,6 +69,28 @@ REQUIRED_ATT_KEYS = (
     "source_alr_no",
     "source_hist_no",
 )
+
+SCHEDULED_VERIFIED_REQUIRED_KEYS = (
+    "legal_effect_confirmed",
+    "note",
+    "number",
+    "observed_at",
+    "promulgated",
+    "raw_sha256",
+    "scheduled_effective",
+    "scheduled_kind",
+    "version_text",
+)
+
+
+def _is_valid_iso_datetime(val: object) -> bool:
+    if not isinstance(val, str) or not val:
+        return False
+    try:
+        datetime.fromisoformat(val)
+        return "T" in val
+    except ValueError:
+        return False
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -605,6 +627,75 @@ def verify_archive(repo_dir: Path) -> dict:
         expected_bytes=act_att_bytes + rep_att_bytes,
         expected_stats=arch_stats_map,
     )
+
+    # Scheduled versions evidence & consistency checks (F-03)
+    scheduled_list = idx.get("scheduled_versions", [])
+    active_id_vers = {
+        (str(d.get("id")), str(d.get("version")))
+        for d in active_docs
+        if isinstance(d, dict) and d.get("id") is not None and d.get("version") is not None
+    }
+    seen_sched_keys: set[tuple[str, str]] = set()
+    if isinstance(scheduled_list, list):
+        for s_idx, s in enumerate(scheduled_list):
+            if not isinstance(s, dict):
+                errors.append(f"scheduled[{s_idx}]: entry is not an object")
+                continue
+            sid = str(s.get("id") or "")
+            sver = str(s.get("version") or "")
+            if not sid or not sver.isdigit():
+                errors.append(f"scheduled[{s_idx}]: invalid id={sid!r} or version={sver!r}")
+                continue
+            skey = (sid, sver)
+            if skey in seen_sched_keys:
+                errors.append(f"scheduled[{s_idx}]: duplicate scheduled key {sid}-{sver}")
+            seen_sched_keys.add(skey)
+            if skey in active_id_vers:
+                errors.append(f"scheduled[{s_idx}]: {sid}-{sver} overlaps active current version")
+            if not s.get("name"):
+                errors.append(f"scheduled[{sid}-{sver}]: missing name")
+            if s.get("kind") not in ALL_KINDS:
+                errors.append(f"scheduled[{sid}-{sver}]: invalid kind {s.get('kind')!r}")
+            surl = str(s.get("source_url") or "")
+            if f"alrNo={sid}" not in surl or f"histNo={sver}" not in surl:
+                errors.append(f"scheduled[{sid}-{sver}]: source_url missing alrNo/histNo")
+            if s.get("legal_effect_confirmed") is not False:
+                errors.append(
+                    f"scheduled[{sid}-{sver}]: legal_effect_confirmed must be strictly false, "
+                    f"got {s.get('legal_effect_confirmed')!r}"
+                )
+            ev_status = s.get("evidence_status")
+            if ev_status not in {"verified_source_html", "listing_only_unverified"}:
+                errors.append(
+                    f"scheduled[{sid}-{sver}]: missing or invalid evidence_status {ev_status!r}"
+                )
+            elif ev_status == "verified_source_html":
+                for sk in SCHEDULED_VERIFIED_REQUIRED_KEYS:
+                    if sk not in s or s[sk] is None or s[sk] == "":
+                        errors.append(f"scheduled[{sid}-{sver}]: missing verified evidence key {sk}")
+                if not _is_hex64(s.get("raw_sha256")):
+                    errors.append(f"scheduled[{sid}-{sver}]: invalid raw_sha256")
+                if not _is_valid_iso_datetime(s.get("observed_at")):
+                    errors.append(f"scheduled[{sid}-{sver}]: invalid observed_at {s.get('observed_at')!r}")
+                if not _is_valid_iso(s.get("promulgated")):
+                    errors.append(f"scheduled[{sid}-{sver}]: invalid promulgated {s.get('promulgated')!r}")
+                if not _is_valid_iso(s.get("scheduled_effective")):
+                    errors.append(
+                        f"scheduled[{sid}-{sver}]: invalid scheduled_effective {s.get('scheduled_effective')!r}"
+                    )
+                elif _is_valid_iso(as_of) and s["scheduled_effective"] <= as_of:
+                    errors.append(
+                        f"scheduled[{sid}-{sver}]: scheduled_effective {s['scheduled_effective']} <= as_of {as_of}"
+                    )
+                if s.get("amendment_date") and s.get("promulgated") and s["amendment_date"] != s["promulgated"]:
+                    errors.append(
+                        f"scheduled[{sid}-{sver}]: amendment_date {s['amendment_date']!r} != promulgated {s['promulgated']!r}"
+                    )
+            elif ev_status == "listing_only_unverified":
+                if s.get("raw_sha256"):
+                    errors.append(
+                        f"scheduled[{sid}-{sver}]: raw_sha256 present with evidence_status='listing_only_unverified'"
+                    )
 
     # Disk orphan & unexpected file check
     disk_root = repo_dir / "경기도" / "성남시"

@@ -64,7 +64,8 @@ jobs:
           INPUT_VERIFY_HASHES: ${{ inputs.verify_hashes }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          args=(tools/sync_elis.py --repo-dir . --summary-file sync_summary.md)
+          TMP_DIR="${RUNNER_TEMP:-/tmp}"
+          args=(tools/sync_elis.py --repo-dir . --summary-file "${TMP_DIR}/sync_summary.md" --state-file "${TMP_DIR}/sync_state.json")
           if [ -n "$INPUT_AS_OF" ]; then
             args+=(--as-of "$INPUT_AS_OF")
           fi
@@ -76,15 +77,16 @@ jobs:
           elif [ "$EVENT_NAME" = "schedule" ] && [ "$(date -u +%u)" = "1" ]; then
             args+=(--verify-hashes)
           fi
-          python "${args[@]}" > sync_result.json
+          python "${args[@]}" > "${TMP_DIR}/sync_result.json"
 
       - name: Run verification gates (tests, archive integrity, PR check)
         if: ${{ inputs.dry_run != true }}
         run: |
+          TMP_DIR="${RUNNER_TEMP:-/tmp}"
           python -m pytest -q tools/test_tools.py
           python tools/verify_archive.py --repo-dir .
           if [ -n "$(git rev-list origin/main..HEAD)" ]; then
-            python tools/check_pr.py --repo-dir . --base origin/main --head HEAD --summary-file pr_check_summary.md
+            python tools/check_pr.py --repo-dir . --base origin/main --head HEAD --summary-file "${TMP_DIR}/pr_check_summary.md"
           fi
 
       - name: Push staging branch and open Pull Request (never direct push to main)
@@ -93,17 +95,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
         run: |
+          TMP_DIR="${RUNNER_TEMP:-/tmp}"
           branch="sync/elis-${RUN_ID}"
           if [ -z "$(git rev-list origin/main..HEAD)" ]; then
             echo "No changes to propose."
             exit 0
           fi
           git push origin "HEAD:${branch}"
-          body_file="pr_body.md"
-          cat sync_summary.md > "$body_file"
-          if [ -f pr_check_summary.md ]; then
+          body_file="${TMP_DIR}/pr_body.md"
+          cat "${TMP_DIR}/sync_summary.md" > "$body_file"
+          if [ -f "${TMP_DIR}/pr_check_summary.md" ]; then
             printf '\n---\n\n' >> "$body_file"
-            cat pr_check_summary.md >> "$body_file"
+            cat "${TMP_DIR}/pr_check_summary.md" >> "$body_file"
           fi
           gh pr create \
             --base main \

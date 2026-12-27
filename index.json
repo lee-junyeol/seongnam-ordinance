@@ -123679,7 +123679,8 @@
       "number": "4432",
       "scheduled_kind": "폐지 예정",
       "version_text": "[시행 2027.01.01] ( 폐지) 2026.10.26 조례 제4432호",
-      "note": "Read-only SNLaw cached ELIS HTML verified; future legal commencement NOT confirmed."
+      "note": "Read-only SNLaw cached ELIS HTML verified; future legal commencement NOT confirmed.",
+      "evidence_status": "verified_source_html"
     },
     {
       "id": "41130104201055",
@@ -123697,7 +123698,8 @@
       "number": "2095",
       "scheduled_kind": "폐지 예정",
       "version_text": "[시행 2027.01.01] ( 폐지) 2026.10.26 규칙 제2095호",
-      "note": "Read-only SNLaw cached ELIS HTML verified; future legal commencement NOT confirmed."
+      "note": "Read-only SNLaw cached ELIS HTML verified; future legal commencement NOT confirmed.",
+      "evidence_status": "verified_source_html"
     },
     {
       "id": "41130104204012",
@@ -123715,7 +123717,8 @@
       "number": "4436",
       "scheduled_kind": "일부개정 예정",
       "version_text": "[시행 2027.04.26] (일부개정) 2026.10.26 조례 제4436호",
-      "note": "Read-only SNLaw cached ELIS HTML verified; future legal commencement NOT confirmed."
+      "note": "Read-only SNLaw cached ELIS HTML verified; future legal commencement NOT confirmed.",
+      "evidence_status": "verified_source_html"
     }
   ],
   "provenance_semantics": {

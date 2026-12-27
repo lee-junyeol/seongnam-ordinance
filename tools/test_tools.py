@@ -278,7 +278,11 @@ def test_r02_scheduled_only_commits_and_is_idempotent(tmp_path: Path):
     assert res["state_changed"] is True
     assert res["scheduled_count"] == 1
     idx2 = json.loads((repo / "index.json").read_text(encoding="utf-8"))
-    assert idx2["scheduled_versions"] == sched
+    assert len(idx2["scheduled_versions"]) == 1
+    s0 = idx2["scheduled_versions"][0]
+    assert s0["id"] == base["id"] and s0["version"] == "002"
+    assert s0["evidence_status"] == "listing_only_unverified"
+    assert s0["legal_effect_confirmed"] is False
 
     # Re-run identical input -> idempotent no-op
     plan2 = sync_elis.plan_sync_changes(idx2, [row], "2026-12-27", None, scheduled_rows=sched)
@@ -856,3 +860,292 @@ def test_n07_build_handover_commit_pinned_and_dirty_rejected(tmp_path: Path):
         and r["old_path"] != r["new_path"]
         for r in doc_deltas
     )
+
+
+# ---------------------------------------------------------------------------
+# Archive v3 Final Safety Gate Tests (F-01, F-02, F-03)
+# ---------------------------------------------------------------------------
+
+def test_f01_zip_markdown_originals_no_infinite_loop_and_collisions(tmp_path: Path):
+    import unicodedata
+
+    # Subprocess timeout guard against any regression to infinite loop
+    f01_code = (
+        f"import io, json, sys, zipfile; sys.path.insert(0, {str(TOOLS_DIR)!r}); import sync_elis\n"
+        "for name in ('note.md', 'NOTE.MD'):\n"
+        "    buf = io.BytesIO()\n"
+        "    with zipfile.ZipFile(buf, 'w') as zf:\n"
+        "        zf.writestr(name, b'# raw ' + name.encode('utf-8'))\n"
+        "    res = sync_elis.extract_zip_entries_safe(buf.getvalue())\n"
+        "    e = res['entries'][0]\n"
+        "    assert e['filename'] != e['md_filename']\n"
+        "    assert e['md_filename'].endswith('__extract.md')\n"
+        "    assert e['name_collision_resolved'] is True\n"
+        "print('OK')\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", f01_code], capture_output=True, text=True, timeout=3, check=True)
+    assert proc.stdout.strip() == "OK"
+
+    # Mixed collision ZIP: .md + .MD + dir1/note.md + dir2/note.txt + NFC/NFD Korean .md + note__extract.txt
+    nfd_ga = unicodedata.normalize("NFD", "가.md")
+    nfc_ga = unicodedata.normalize("NFC", "가.md")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("note.md", b"orig-note-lower")
+        zf.writestr("NOTE.MD", b"orig-note-upper")
+        zf.writestr("dir1/note.md", b"orig-note-dir1")
+        zf.writestr("dir2/note.txt", b"orig-note-txt")
+        zf.writestr(nfc_ga, b"orig-ga-nfc")
+        zf.writestr(nfd_ga, b"orig-ga-nfd")
+        zf.writestr("note__extract.txt", b"orig-extract-txt")
+    mixed_zip = buf.getvalue()
+
+    _, base = _mk_std_doc(
+        extra_body="<div><a id='attList001' href=\"javascript:fnAttListDown('41130000000001','001','001')\">docs</a></div>"
+    )
+    repo, idx, git = _init_temp_repo(tmp_path, base, zip_bytes=mixed_zip)
+    atts = idx["documents"][0]["attachments"]
+    assert len(atts) == 7
+
+    all_norm_paths: set[str] = set()
+    for a in atts:
+        op_n = unicodedata.normalize("NFC", a["original_path"]).casefold()
+        mp_n = unicodedata.normalize("NFC", a["markdown_path"]).casefold()
+        assert op_n != mp_n
+        assert op_n not in all_norm_paths
+        assert mp_n not in all_norm_paths
+        all_norm_paths.add(op_n)
+        all_norm_paths.add(mp_n)
+
+    orig_bytes = sorted((repo / a["original_path"]).read_bytes() for a in atts)
+    assert orig_bytes == sorted([
+        b"orig-note-lower",
+        b"orig-note-upper",
+        b"orig-note-dir1",
+        b"orig-note-txt",
+        b"orig-ga-nfc",
+        b"orig-ga-nfd",
+        b"orig-extract-txt",
+    ])
+    v_res = verify_archive.verify_archive(repo)
+    assert v_res["ok"] is True, v_res["errors"]
+
+    # Failure rollback: corrupt ZIP referencing .md leaves HEAD, body, attachments, clean status untouched
+    orig_head = sync_elis.run_git(git, ["rev-parse", "HEAD"], cwd=repo).stdout.strip()
+    orig_body = (repo / idx["documents"][0]["path"]).read_bytes()
+    corr_bad = {
+        **base, "sha256": "d" * 64, "sections": ["## 제1조(목적)\n변경 시도.", "## 별표·서식\n- docs"],
+        "_is_correction": True, "_revision_kind": "attachment_correction",
+        "_zip_bytes": b"PK\x03\x04corrupt-note.md", "_attachment_fetch_state": "available",
+    }
+    with pytest.raises(zipfile.BadZipFile):
+        sync_elis.apply_sync_commits(repo, idx, {
+            "as_of": "2026-12-27", "unchanged": 0, "new_versions": [], "corrections": [corr_bad],
+            "confirmed_repeals": [], "unverified_missing": [], "holds": [], "scheduled_versions": [],
+        }, git_bin=git)
+    assert sync_elis.run_git(git, ["rev-parse", "HEAD"], cwd=repo).stdout.strip() == orig_head
+    assert (repo / idx["documents"][0]["path"]).read_bytes() == orig_body
+    assert sync_elis.run_git(git, ["status", "--porcelain"], cwd=repo).stdout.strip() == ""
+
+
+def test_f02_workflow_runner_temp_isolation_and_real_apply(tmp_path: Path):
+    repo_root = TOOLS_DIR.parent
+    sync_wf = (repo_root / ".github" / "workflows" / "sync-elis.yml").read_text(encoding="utf-8")
+    pr_wf = (repo_root / ".github" / "workflows" / "pr-check.yml").read_text(encoding="utf-8")
+
+    # Schedule stays disabled; all runtime outputs go to RUNNER_TEMP
+    assert "\n  schedule:\n" not in sync_wf
+    assert "RUNNER_TEMP" in sync_wf
+    assert "> sync_result.json" not in sync_wf
+    assert '--summary-file "${TMP_DIR}/sync_summary.md"' in sync_wf
+    assert '--state-file "${TMP_DIR}/sync_state.json"' in sync_wf
+    assert 'python "${args[@]}" > "${TMP_DIR}/sync_result.json"' in sync_wf
+    assert 'body_file="${TMP_DIR}/pr_body.md"' in sync_wf
+    assert "RUNNER_TEMP" in pr_wf
+    assert '--summary-file "${TMP_DIR}/pr_check_summary.md"' in pr_wf
+
+    # Execute actual shell flow against isolated temp git repo with RUNNER_TEMP outside repo
+    _, base = _mk_std_doc()
+    repo, idx, git = _init_temp_repo(tmp_path / "wf", base)
+    runner_tmp = tmp_path / "runner_temp"
+    runner_tmp.mkdir()
+    base_head = sync_elis.run_git(git, ["rev-parse", "HEAD"], cwd=repo).stdout.strip()
+
+    # Copy .gitignore and tools into temp repo so workflow shell mirrors real repo
+    shutil.copy2(repo_root / ".gitignore", repo / ".gitignore")
+    shutil.copytree(TOOLS_DIR, repo / "tools", ignore=shutil.ignore_patterns("__pycache__"))
+    sync_elis.run_git(git, ["add", ".gitignore", "tools"], cwd=repo)
+    sync_elis._commit_with_date(git, repo, "add tools", "2020-01-02")
+    clean_head = sync_elis.run_git(git, ["rev-parse", "HEAD"], cwd=repo).stdout.strip()
+
+    harness = tmp_path / "run_mock_sync.py"
+    harness.write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from unittest.mock import patch\n"
+        "repo = Path(sys.argv[1])\n"
+        "mode = sys.argv[2]\n"
+        "sys.path.insert(0, str(repo / 'tools'))\n"
+        "import sync_elis\n"
+        "raw_v2 = (\"<html><body><div id='bdtSrch'><div class='title-area'><strong class='tit'>성남시 시험 조례</strong>\"\n"
+        "          \"<p class='txt'>[시행 2026.12.27] (일부개정) 2026.12.27 조례 제3002호</p></div>\"\n"
+        "          \"<div class='cont-area no-scroll'><div id='0001001'><strong class='color-jo'>제1조(목적)</strong> 개정됨.</div></div></div></body></html>\").encode('utf-8')\n"
+        "row_v1 = {'id': '41130000000001', 'listed_version': '001', 'kind': '조례', 'name': '성남시 시험 조례', 'department': '시험과'}\n"
+        "row_v2 = {'id': '41130000000001', 'listed_version': '002', 'kind': '조례', 'name': '성남시 시험 조례', 'department': '시험과'}\n"
+        "sched = [{'id': '41130000000001', 'version': '003', 'name': '성남시 시험 조례', 'kind': '조례', 'amendment_date': '2026-10-26', 'change': '일부개정', 'source_url': sync_elis.body_url('41130000000001', '003')}]\n"
+        "if mode == 'state':\n"
+        "    inv = ([row_v1], sched)\n"
+        "elif mode == 'amend':\n"
+        "    inv = ([row_v2], sched)\n"
+        "elif mode == 'noop':\n"
+        "    inv = ([row_v2], sched)\n"
+        "elif mode == 'dirty_state':\n"
+        "    sched_new = sched + [{'id': '41130000000001', 'version': '004', 'name': '성남시 시험 조례', 'kind': '조례', 'amendment_date': '2026-11-01', 'change': '일부개정', 'source_url': sync_elis.body_url('41130000000001', '004')}]\n"
+        "    inv = ([row_v2], sched_new)\n"
+        "class FakeHttp:\n"
+        "    def __init__(self, *a, **kw): pass\n"
+        "    def get(self, url): return raw_v2\n"
+        "    def get_with_headers(self, url): return raw_v2, {}\n"
+        "with patch.object(sync_elis, 'HttpClient', FakeHttp), patch.object(sync_elis, 'fetch_elis_inventory', return_value=inv):\n"
+        "    sys.argv = ['sync_elis.py', '--repo-dir', str(repo), '--as-of', '2026-12-27', '--summary-file', sys.argv[3], '--state-file', sys.argv[4]]\n"
+        "    raise SystemExit(sync_elis.main())\n",
+        encoding="utf-8",
+    )
+
+    def run_shell_mode(mode: str) -> subprocess.CompletedProcess:
+        cmd = (
+            f'TMP_DIR="{runner_tmp}"; '
+            f'"{sys.executable}" "{harness}" "{repo}" "{mode}" '
+            f'"${{TMP_DIR}}/sync_summary.md" "${{TMP_DIR}}/sync_state.json" > "${{TMP_DIR}}/sync_result.json"'
+        )
+        return subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, check=False)
+
+    # 1. State-only commit via RUNNER_TEMP succeeds cleanly
+    p1 = run_shell_mode("state")
+    assert p1.returncode == 0, p1.stderr
+    r1 = json.loads((runner_tmp / "sync_result.json").read_text(encoding="utf-8"))
+    assert r1["committed"] is True and r1["state_changed"] is True
+    assert sync_elis.run_git(git, ["status", "--porcelain"], cwd=repo).stdout.strip() == ""
+    assert not (repo / "sync_result.json").exists()
+    assert not (repo / "sync_summary.md").exists()
+
+    # 2. Real amendment commit + verify_archive + check_pr succeeds cleanly
+    p2 = run_shell_mode("amend")
+    assert p2.returncode == 0, p2.stderr
+    r2 = json.loads((runner_tmp / "sync_result.json").read_text(encoding="utf-8"))
+    assert r2["committed"] is True and r2["new_versions_count"] == 1
+    assert verify_archive.verify_archive(repo)["ok"] is True
+    errs, _warns = check_pr.validate_file(
+        repo, "경기도/성남시/조례/성남시 시험 조례/본문.md",
+        check_pr.load_corpus_provisions(repo), base_ref=clean_head, git_bin=git,
+    )
+    assert errs == []
+    assert sync_elis.run_git(git, ["status", "--porcelain"], cwd=repo).stdout.strip() == ""
+
+    # 3. No-op run does not commit
+    p3 = run_shell_mode("noop")
+    assert p3.returncode == 0, p3.stderr
+    r3 = json.loads((runner_tmp / "sync_result.json").read_text(encoding="utf-8"))
+    assert r3["committed"] is False and r3["state_changed"] is False
+
+    # 4. Dirty-tree guard remains STRICT (untracked file in repo root MUST fail apply)
+    head_before_fail = sync_elis.run_git(git, ["rev-parse", "HEAD"], cwd=repo).stdout.strip()
+    (repo / "stray.txt").write_text("untracked", encoding="utf-8")
+    p4 = run_shell_mode("dirty_state")
+    assert p4.returncode != 0 and "working tree is dirty" in p4.stderr
+    assert sync_elis.run_git(git, ["rev-parse", "HEAD"], cwd=repo).stdout.strip() == head_before_fail
+    (repo / "stray.txt").unlink()
+    assert base_head != clean_head
+
+
+def test_f03_scheduled_evidence_preservation_and_verifier_enforcement(tmp_path: Path):
+    repo_root = TOOLS_DIR.parent
+    real_idx = json.loads((repo_root / "index.json").read_text(encoding="utf-8"))
+    real_sched = json.loads(json.dumps(real_idx["scheduled_versions"]))
+    assert len(real_sched) == 3
+
+    _, base = _mk_std_doc()
+    repo, idx, git = _init_temp_repo(tmp_path, base)
+    idx["scheduled_versions"] = real_sched
+    (repo / "index.json").write_text(json.dumps(idx, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    sync_elis.run_git(git, ["add", "index.json"], cwd=repo)
+    sync_elis._commit_with_date(git, repo, "seed verified scheduled", "2026-12-19")
+    assert verify_archive.verify_archive(repo)["ok"] is True
+
+    row = {"id": base["id"], "listed_version": "001", "kind": "조례", "name": base["name"], "department": "시험과"}
+    bare_sched = [
+        {
+            "id": s["id"], "version": s["version"], "name": s["name"], "kind": s["kind"],
+            "amendment_date": s["amendment_date"], "change": s["change"], "source_url": s["source_url"],
+        }
+        for s in real_sched
+    ]
+
+    # 1. Bare re-observation preserves ALL 9 evidence fields, keeps observed_at, and is a true no-op
+    plan_same = sync_elis.plan_sync_changes(idx, [row], "2026-12-27", None, scheduled_rows=bare_sched)
+    assert plan_same["holds"] == []
+    res_same = sync_elis.apply_sync_commits(repo, idx, plan_same, git_bin=git)
+    assert res_same["state_changed"] is False and res_same["committed"] is False
+    for before, after in zip(real_sched, plan_same["scheduled_versions"]):
+        for key in sync_elis.SCHEDULED_VERIFIED_REQUIRED_KEYS:
+            assert after[key] == before[key], f"lost or altered {key}"
+        assert after["evidence_status"] == "verified_source_html"
+
+    # 2. Conflict on listing date/change -> HOLD, existing verified evidence preserved
+    conflicting = json.loads(json.dumps(bare_sched))
+    conflicting[0]["amendment_date"] = "2026-12-01"
+    plan_conf = sync_elis.plan_sync_changes(idx, [row], "2026-12-27", None, scheduled_rows=conflicting)
+    assert any(h["reason"] == "scheduled_evidence_conflict" and h["id"] == conflicting[0]["id"] for h in plan_conf["holds"])
+    assert plan_conf["scheduled_versions"][0]["raw_sha256"] == real_sched[0]["raw_sha256"]
+    assert plan_conf["scheduled_versions"][0]["observed_at"] == real_sched[0]["observed_at"]
+
+    # 3. New scheduled version (006) on same ID -> unverified, NEVER copies 005 evidence
+    with_new_ver = bare_sched + [{
+        "id": real_sched[0]["id"], "version": "006", "name": real_sched[0]["name"], "kind": real_sched[0]["kind"],
+        "amendment_date": "2026-12-26", "change": "일부개정",
+        "source_url": sync_elis.body_url(real_sched[0]["id"], "006"),
+    }]
+    plan_new = sync_elis.plan_sync_changes(idx, [row], "2026-12-27", None, scheduled_rows=with_new_ver)
+    v006 = next(s for s in plan_new["scheduled_versions"] if s["id"] == real_sched[0]["id"] and s["version"] == "006")
+    assert v006["evidence_status"] == "listing_only_unverified"
+    assert v006["legal_effect_confirmed"] is False
+    assert "raw_sha256" not in v006 and "observed_at" not in v006
+
+    # 4. Unverified disappearance -> HOLD and preserved
+    plan_miss = sync_elis.plan_sync_changes(idx, [row], "2026-12-27", None, scheduled_rows=bare_sched[1:])
+    assert any(h["reason"] == "scheduled_version_disappeared_unverified" and h["id"] == bare_sched[0]["id"] for h in plan_miss["holds"])
+    assert len(plan_miss["scheduled_versions"]) == 3
+
+    # 5. Confirmed promotion removes scheduled key cleanly (direct reconcile unit check)
+    rec_prom, holds_prom = sync_elis.reconcile_scheduled_versions(
+        real_sched, bare_sched[1:],
+        promoted_keys={(real_sched[0]["id"], real_sched[0]["version"])},
+        as_of="2027-01-01",
+    )
+    assert holds_prom == []
+    assert len(rec_prom) == 2
+
+    # 6. verify_archive rejects all scheduled evidence tamperings
+    def check_sched_tamper(label: str, fn) -> dict:
+        t_repo = tmp_path / f"st_{label}"
+        shutil.copytree(repo, t_repo)
+        t_idx = json.loads((t_repo / "index.json").read_text(encoding="utf-8"))
+        fn(t_idx)
+        (t_repo / "index.json").write_text(json.dumps(t_idx, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return verify_archive.verify_archive(t_repo)
+
+    for key in sync_elis.SCHEDULED_VERIFIED_REQUIRED_KEYS:
+        res_k = check_sched_tamper(f"drop_{key}", lambda i, k=key: i["scheduled_versions"][0].pop(k, None))
+        assert not res_k["ok"], f"verifier accepted missing {key}"
+
+    assert not check_sched_tamper("drop_ev_status", lambda i: i["scheduled_versions"][0].pop("evidence_status", None))["ok"]
+    assert not check_sched_tamper("confirm_true", lambda i: i["scheduled_versions"][0].update({"legal_effect_confirmed": True}))["ok"]
+    assert not check_sched_tamper("past_eff", lambda i: i["scheduled_versions"][0].update({"scheduled_effective": "2026-12-01"}))["ok"]
+    assert not check_sched_tamper("bad_sha", lambda i: i["scheduled_versions"][0].update({"raw_sha256": "xyz"}))["ok"]
+    assert not check_sched_tamper(
+        "active_overlap",
+        lambda i: i["scheduled_versions"][0].update({
+            "id": i["documents"][0]["id"], "version": i["documents"][0]["version"],
+            "source_url": i["documents"][0]["source_url"],
+        }),
+    )["ok"]

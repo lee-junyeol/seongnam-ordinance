@@ -629,21 +629,19 @@ def extract_zip_entries_safe(zip_bytes: bytes) -> dict:
     md_target_keys = Counter(
         _norm_key(f"{Path(e['decoded_basename']).stem}.md") for e in raw_entries
     )
-    orig_md_keys = {
-        _norm_key(e["decoded_basename"])
-        for e in raw_entries
-        if Path(e["decoded_basename"]).suffix.lower() == ".md"
-    }
+    all_orig_norm_keys = Counter(_norm_key(e["decoded_basename"]) for e in raw_entries)
 
     used_keys: set[str] = set()
     resolved_entries: list[dict] = []
     collisions_detected = 0
+    max_allocation_attempts = 1000
 
     for e in raw_entries:
         base = e["decoded_basename"]
         p = Path(base)
         stem = p.stem
         suffix = p.suffix
+        is_orig_md = suffix.lower() == ".md"
         reasons: list[str] = []
 
         if orig_full_counts[_norm_key(e["zip_original_name"])] > 1:
@@ -654,30 +652,42 @@ def extract_zip_entries_safe(zip_bytes: bytes) -> dict:
             reasons.append("duplicate_extracted_md_stem")
         if md_target_keys[_norm_key(f"{stem}.md")] > 1 and "duplicate_extracted_md_stem" not in reasons:
             reasons.append("duplicate_extracted_md_stem")
-        if _norm_key(base) in orig_md_keys and suffix.lower() == ".md":
+        if is_orig_md or _norm_key(f"{stem}.md") in all_orig_norm_keys:
             reasons.append("original_md_collides_with_extracted_md")
 
         if not reasons:
             fname = base
             md_name = f"{stem}.md"
-            if _norm_key(fname) in used_keys or _norm_key(md_name) in used_keys:
+            if (
+                _norm_key(fname) in used_keys
+                or _norm_key(md_name) in used_keys
+                or _norm_key(fname) == _norm_key(md_name)
+            ):
                 reasons.append("normalized_path_collision")
 
         if reasons:
             collisions_detected += 1
             tag = f"e{e['entry_index']:03d}_{e['sha256'][:8]}"
-            attempt = 0
-            while True:
+            allocated = False
+            for attempt in range(max_allocation_attempts):
                 extra = "" if attempt == 0 else f"_{attempt}"
                 fname = f"{stem}__{tag}{extra}{suffix}"
-                md_name = f"{stem}__{tag}{extra}.md"
+                md_name = (
+                    f"{stem}__{tag}{extra}__extract.md"
+                    if is_orig_md
+                    else f"{stem}__{tag}{extra}.md"
+                )
                 if (
                     _norm_key(fname) not in used_keys
                     and _norm_key(md_name) not in used_keys
                     and _norm_key(fname) != _norm_key(md_name)
                 ):
+                    allocated = True
                     break
-                attempt += 1
+            if not allocated:
+                raise RuntimeError(
+                    f"unable to allocate unique collision-free attachment path for {base!r}"
+                )
 
         used_keys.add(_norm_key(fname))
         used_keys.add(_norm_key(md_name))
@@ -1675,6 +1685,228 @@ def _has_repeal_evidence(rep_doc: dict, rep_meta: dict) -> bool:
     return bool(REPEAL_EVIDENCE_RE.search(joined))
 
 
+SCHEDULED_VERIFIED_REQUIRED_KEYS = (
+    "legal_effect_confirmed",
+    "note",
+    "number",
+    "observed_at",
+    "promulgated",
+    "raw_sha256",
+    "scheduled_effective",
+    "scheduled_kind",
+    "version_text",
+)
+SCHEDULED_EVIDENCE_KEYS = frozenset(SCHEDULED_VERIFIED_REQUIRED_KEYS) | {"evidence_status"}
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _is_valid_iso_datetime(text: object) -> bool:
+    if not isinstance(text, str) or not text:
+        return False
+    try:
+        dt = datetime.fromisoformat(text)
+        return dt.tzinfo is not None or "T" in text
+    except ValueError:
+        return False
+
+
+def _is_complete_verified_evidence(rec: dict, as_of: str = "") -> bool:
+    for k in SCHEDULED_VERIFIED_REQUIRED_KEYS:
+        if k not in rec or rec[k] is None or rec[k] == "":
+            return False
+    if rec.get("legal_effect_confirmed") is not False:
+        return False
+    if not isinstance(rec.get("raw_sha256"), str) or not _HEX64_RE.match(rec["raw_sha256"]):
+        return False
+    if not _is_valid_iso_datetime(rec.get("observed_at")):
+        return False
+    if not _is_valid_iso(rec.get("promulgated")) or not _is_valid_iso(rec.get("scheduled_effective")):
+        return False
+    if _is_valid_iso(as_of) and rec["scheduled_effective"] <= as_of:
+        return False
+    if rec.get("amendment_date") and rec["amendment_date"] != rec["promulgated"]:
+        return False
+    return True
+
+
+def _is_existing_verified_scheduled(rec: dict) -> bool:
+    return (
+        rec.get("evidence_status") == "verified_source_html"
+        or bool(rec.get("raw_sha256"))
+    )
+
+
+def _listing_conflicts(existing: dict, incoming: dict) -> list[str]:
+    conflicts: list[str] = []
+    for key in ("name", "kind", "change", "source_url"):
+        inc_v = incoming.get(key)
+        exp_v = existing.get(key)
+        if inc_v not in (None, "") and exp_v not in (None, "") and str(inc_v) != str(exp_v):
+            conflicts.append(key)
+    inc_amd = incoming.get("amendment_date")
+    exp_amd = existing.get("amendment_date") or existing.get("promulgated")
+    if inc_amd not in (None, "") and exp_amd not in (None, "") and str(inc_amd) != str(exp_amd):
+        conflicts.append("amendment_date")
+    for key in ("raw_sha256", "scheduled_effective", "promulgated", "number", "scheduled_kind", "version_text"):
+        inc_v = incoming.get(key)
+        exp_v = existing.get(key)
+        if inc_v not in (None, "") and exp_v not in (None, "") and str(inc_v) != str(exp_v):
+            conflicts.append(key)
+    if incoming.get("legal_effect_confirmed") is True:
+        conflicts.append("legal_effect_confirmed")
+    return sorted(set(conflicts))
+
+
+def reconcile_scheduled_versions(
+    existing_scheduled: list[dict],
+    incoming_rows: list[dict] | None,
+    *,
+    promoted_keys: set[tuple[str, str]] | None = None,
+    as_of: str = "",
+) -> tuple[list[dict], list[dict]]:
+    """Reconcile ELIS scheduled listing rows against existing verified evidence (F-03).
+
+    - Bare listing re-observations NEVER strip existing verified evidence fields
+      and NEVER fabricate/update ``observed_at``.
+    - Conflicts between incoming listing/evidence and existing verified records
+      emit a HOLD and preserve the existing verified record verbatim.
+    - Existing scheduled versions disappearing from listings without confirmed
+      promotion/repeal emit a HOLD and remain preserved.
+    - New scheduled versions never inherit evidence from another histNo of the same ID.
+    """
+    if incoming_rows is None:
+        return list(existing_scheduled), []
+
+    promoted = promoted_keys or set()
+    existing_map: dict[tuple[str, str], dict] = {
+        (str(e["id"]), str(e["version"])): dict(e) for e in existing_scheduled
+    }
+    incoming_map: dict[tuple[str, str], dict] = {
+        (str(r["id"]), str(r["version"])): dict(r) for r in incoming_rows
+    }
+
+    reconciled: dict[tuple[str, str], dict] = {}
+    holds: list[dict] = []
+
+    for key, inc in sorted(incoming_map.items(), key=lambda kv: (kv[0][0], int(kv[0][1]))):
+        doc_id, ver = key
+        ex = existing_map.get(key)
+        inc_has_ev_keys = any(
+            k in inc and k != "evidence_status" and k != "legal_effect_confirmed"
+            for k in SCHEDULED_EVIDENCE_KEYS
+        )
+        if ex is not None:
+            ex_verified = _is_existing_verified_scheduled(ex)
+            conflicts = _listing_conflicts(ex, inc)
+            if ex_verified:
+                if conflicts:
+                    holds.append({
+                        "id": doc_id,
+                        "version": ver,
+                        "name": ex.get("name", ""),
+                        "reason": "scheduled_evidence_conflict",
+                        "conflicts": conflicts,
+                    })
+                    preserved = dict(ex)
+                    preserved.setdefault("evidence_status", "verified_source_html")
+                    reconciled[key] = preserved
+                elif inc_has_ev_keys and not _is_complete_verified_evidence(inc, as_of=as_of):
+                    holds.append({
+                        "id": doc_id,
+                        "version": ver,
+                        "name": ex.get("name", ""),
+                        "reason": "scheduled_evidence_incomplete_or_invalid",
+                    })
+                    preserved = dict(ex)
+                    preserved.setdefault("evidence_status", "verified_source_html")
+                    reconciled[key] = preserved
+                else:
+                    # Preserve verified observation verbatim (no false observed_at refresh).
+                    preserved = dict(ex)
+                    preserved.setdefault("evidence_status", "verified_source_html")
+                    reconciled[key] = preserved
+            else:
+                if inc_has_ev_keys:
+                    if _is_complete_verified_evidence(inc, as_of=as_of):
+                        upgraded = dict(inc)
+                        upgraded["evidence_status"] = "verified_source_html"
+                        upgraded["legal_effect_confirmed"] = False
+                        reconciled[key] = upgraded
+                    else:
+                        holds.append({
+                            "id": doc_id,
+                            "version": ver,
+                            "name": ex.get("name", ""),
+                            "reason": "scheduled_evidence_incomplete_or_invalid",
+                        })
+                        reconciled[key] = dict(ex)
+                else:
+                    updated = {
+                        "id": doc_id,
+                        "version": ver,
+                        "name": inc.get("name", ex.get("name", "")),
+                        "kind": inc.get("kind", ex.get("kind", "")),
+                        "amendment_date": inc.get("amendment_date", ex.get("amendment_date")),
+                        "change": inc.get("change", ex.get("change", "")),
+                        "source_url": inc.get("source_url", ex.get("source_url") or body_url(doc_id, ver)),
+                        "evidence_status": "listing_only_unverified",
+                        "legal_effect_confirmed": False,
+                        "note": ex.get("note") or "ELIS listing observed only; raw HTML evidence not yet verified.",
+                    }
+                    reconciled[key] = updated
+        else:
+            # New (id, histNo): never copy evidence from another version.
+            if inc_has_ev_keys and _is_complete_verified_evidence(inc, as_of=as_of):
+                new_rec = dict(inc)
+                new_rec["evidence_status"] = "verified_source_html"
+                new_rec["legal_effect_confirmed"] = False
+                reconciled[key] = new_rec
+            else:
+                if inc_has_ev_keys or inc.get("legal_effect_confirmed") is True:
+                    holds.append({
+                        "id": doc_id,
+                        "version": ver,
+                        "name": inc.get("name", ""),
+                        "reason": "scheduled_evidence_incomplete_or_invalid",
+                    })
+                reconciled[key] = {
+                    "id": doc_id,
+                    "version": ver,
+                    "name": inc.get("name", ""),
+                    "kind": inc.get("kind", ""),
+                    "amendment_date": inc.get("amendment_date"),
+                    "change": inc.get("change", ""),
+                    "source_url": inc.get("source_url") or body_url(doc_id, ver),
+                    "evidence_status": "listing_only_unverified",
+                    "legal_effect_confirmed": False,
+                    "note": "ELIS listing observed only; raw HTML evidence not yet verified.",
+                }
+
+    # Preserve existing entries that disappeared from listing without confirmed promotion/repeal.
+    for key, ex in sorted(existing_map.items(), key=lambda kv: (kv[0][0], int(kv[0][1]))):
+        if key in incoming_map:
+            continue
+        if key in promoted:
+            continue
+        doc_id, ver = key
+        holds.append({
+            "id": doc_id,
+            "version": ver,
+            "name": ex.get("name", ""),
+            "reason": "scheduled_version_disappeared_unverified",
+        })
+        preserved = dict(ex)
+        if _is_existing_verified_scheduled(preserved):
+            preserved.setdefault("evidence_status", "verified_source_html")
+        else:
+            preserved.setdefault("evidence_status", "listing_only_unverified")
+            preserved.setdefault("legal_effect_confirmed", False)
+        reconciled[key] = preserved
+
+    ordered = sorted(reconciled.values(), key=lambda x: (str(x["id"]), int(x["version"])))
+    return ordered, holds
+
+
 def _fetch_doc_version(http: HttpClient, doc_id: str, version: str) -> tuple[bytes, dict]:
     url = body_url(doc_id, version)
     raw = http.get(url)
@@ -2078,6 +2310,21 @@ def plan_sync_changes(
                 }
             )
 
+    promoted_keys: set[tuple[str, str]] = {
+        (str(d["id"]), str(d["version"])) for d in new_versions
+    }
+    for rem in confirmed_repeals:
+        rep_doc = rem.get("rep_doc")
+        if rep_doc is not None:
+            promoted_keys.add((str(rem["id"]), str(rep_doc["version"])))
+    reconciled_scheduled, sched_holds = reconcile_scheduled_versions(
+        index_data.get("scheduled_versions", []),
+        scheduled_rows,
+        promoted_keys=promoted_keys,
+        as_of=as_of,
+    )
+    holds.extend(sched_holds)
+
     return {
         "as_of": as_of,
         "unchanged": unchanged,
@@ -2088,9 +2335,7 @@ def plan_sync_changes(
         "unverified_missing": unverified_missing,
         "holds": holds,
         "zip_metadata_only": zip_metadata_only,
-        "scheduled_versions": (
-            scheduled_rows if scheduled_rows is not None else index_data.get("scheduled_versions", [])
-        ),
+        "scheduled_versions": reconciled_scheduled,
         "verify_hashes": verify_hashes,
     }
 

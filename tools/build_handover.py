@@ -141,6 +141,7 @@ def _enrich_scheduled_from_raw(idx: dict, raw_dir: Path) -> list[dict]:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             _title, vmeta, _body, _hist = sync_elis.extract_details(raw_bytes, doc_id)
             rec.update({
+                "evidence_status": "verified_source_html",
                 "source_url": meta.get("url") or rec.get("source_url"),
                 "raw_sha256": actual_sha,
                 "observed_at": meta.get("retrieved_at"),
@@ -151,6 +152,10 @@ def _enrich_scheduled_from_raw(idx: dict, raw_dir: Path) -> list[dict]:
                 "version_text": vmeta.get("version_text"),
                 "note": "Read-only SNLaw cached ELIS HTML verified; future legal commencement NOT confirmed.",
             })
+        elif not rec.get("raw_sha256"):
+            rec["evidence_status"] = "listing_only_unverified"
+        else:
+            rec.setdefault("evidence_status", "verified_source_html")
         enriched.append(rec)
     return enriched
 
