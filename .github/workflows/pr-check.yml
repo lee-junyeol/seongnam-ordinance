@@ -34,14 +34,18 @@ jobs:
       - name: Run tool unit tests
         run: python -m pytest -q tools/test_tools.py
 
+      - name: Verify full archive tree and index integrity
+        run: python tools/verify_archive.py --repo-dir .
+
       - name: Validate changed ordinances
         id: check
         run: |
+          TMP_DIR="${RUNNER_TEMP:-/tmp}"
           python tools/check_pr.py \
             --repo-dir . \
             --base "origin/${{ github.base_ref }}" \
             --head HEAD \
-            --summary-file pr_check_summary.md
+            --summary-file "${TMP_DIR}/pr_check_summary.md"
 
       - name: Post or update PR comment
         if: always() && github.event.pull_request.head.repo.full_name == github.repository
@@ -49,7 +53,8 @@ jobs:
         with:
           script: |
             const fs = require("fs");
-            const path = "pr_check_summary.md";
+            const pathModule = require("path");
+            const path = pathModule.join(process.env.RUNNER_TEMP || "/tmp", "pr_check_summary.md");
             if (!fs.existsSync(path)) return;
             const body = fs.readFileSync(path, "utf8");
             const marker = "<!-- snlaw-pr-check -->";

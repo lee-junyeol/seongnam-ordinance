@@ -29,19 +29,29 @@
 ```
 
 - `자치법규종류`: `조례`, `규칙`, `의회규칙`, `훈령`, `예규` (ELIS 본문 헤더 기준 분류)
-- 폐지 자치법규는 ELIS 폐지 목록 및 본문 부칙 확인 후에만 `폐지/` 하위로 이동하며, 커밋 메시지 prefix(`폐지/{종류}: ...`)로 구분합니다. 미확인 목록 누락은 자동 폐지 처리하지 않고 경고로 보류합니다.
-- 제명 개정이나 분류 변경 시 이전 경로(`본문.md` 및 `별표/`) 삭제와 새 경로 추가를 동일 커밋에 기록해 `git log --follow` 및 `git diff -M`으로 연혁을 추적할 수 있습니다.
+- 폐지 자치법규는 ELIS 폐지 목록 및 본문 부칙·시행일 검증 통과 후에만 `폐지/` 하위로 이동하며, 충돌·미래·누락은 `HOLD`로 보류합니다.
+- 제명 개정·분류 변경·폐지 시 이전 경로(`본문.md` 및 `별표/`)를 새 경로로 이동하고 모든 인덱스 경로·해시·출력을 갱신합니다.
 - 과거 연혁(1980~2000년대 구판) 일부는 ELIS 원천 헤더에 `[시행 ...]`이 미기재되어 `시행일자: null`로 보존합니다.
 
 ## 릴리스 태그 안내
 
 - `as-of-2026-12-19`: 현행 950건 및 과거 연혁 3,693판본 초기 스냅샷 (폐지·별표 추가 이전)
-- `as-of-2026-12-19-full`: 현행 950건 + 폐지 275건 + 별표·서식 2,230파일(원본·추출본) + 안전성 패치 반영 스냅샷
+- `as-of-2026-12-19-full`: 현행 950건 + 폐지 275건 + 별표·서식 2,230파일(원본·추출본) 스냅샷
 
 ## 자동 동기화 및 PR 검증 (GitHub Actions)
 
-- **일일 ELIS 동기화** (`.github/workflows/sync-elis.yml`): 매일 KST 09:00(UTC 00:00) 및 수동 실행(`workflow_dispatch`)으로 `tools/sync_elis.py`를 실행합니다. 매주 월요일에는 `--verify-hashes`로 동일 `histNo` 원문·첨부 변경까지 정밀 검사합니다.
-- **PR 검증 CI** (`.github/workflows/pr-check.yml`): `main` 대상 PR에서 `tools/check_pr.py`가 Frontmatter·경로·제목 정합성, 중복 조문, 항·호 순서, 범위 인용 중 삭제 조문, 내부·교차 인용(폐지·미존재 자치법규 포함)을 검사합니다.
+- **수동 ELIS 동기화** (`.github/workflows/sync-elis.yml`): `main` 브랜치 보호·필수 PR 체크·사용자 발행 승인 확인 전까지 자동 `schedule` 실행을 비활성화하고 `workflow_dispatch`로만 실행합니다. 실행 시 `main` 직접 push 없이 격리 스테이징 브랜치(`sync/elis-*`)에서 임시 스테이징·원자적 롤백 검증 후 `pytest` · `verify_archive.py` · `check_pr.py` 통과 시 PR을 생성합니다.
+- **PR 검증 CI** (`.github/workflows/pr-check.yml`): `main` 대상 PR에서 `tools/test_tools.py`, `tools/verify_archive.py`, `tools/check_pr.py`를 실행합니다.
+
+## 안전성 보장 (Archive v3)
+
+- `ZipInfo` 직접 읽기 및 NFC+casefold 기반 중복/stem 충돌 격리(N-01)
+- 임시 디렉터리 선검증 후 트랜잭션 적용 및 실패 시 `git reset --hard` / `git clean -fd` 전체 롤백(N-02)
+- 신규·개정·이전판·동일 `histNo` 정밀검사 전 경로 공통 판본 적격성 게이트(N-03) 및 부칙 단서·조문별 별도 시행일 탐지(N-04)
+- 스키마 필수 필드·경로 유일성·현재↔최신 revision·해시·frontmatter·집계 전수 검증(N-05)
+- 전역 `as_of`/CSRF 변화와 분리된 `substantive_sha256` 실질 내용 해시 비교(N-06)
+- 커밋 고정(`HEAD` Git 객체) 기반 인계 생성 및 dirty working tree 기본 거부(N-07)
+- 첨부 `source_raw_sha256`는 소속 본문 HTML SHA-256이며, `ok` 상태는 무손실 의미 완전성을 의미하지 않습니다. 폐지 275건의 미수집 첨부는 `uncollected_or_unverified`로 구분합니다.
 
 ## 활용 예시
 
@@ -49,17 +59,14 @@
 # 로컬 증분 동기화 미리보기
 python tools/sync_elis.py --dry-run
 
+# 전체 아카이브 무결성 전수 검사
+python tools/verify_archive.py --repo-dir .
+
 # 동일 판본 원문 정정·첨부 교체 정밀 검사
-python tools/sync_elis.py --dry-run --verify-hashes
-
-# 특정 자치법규의 제명 변경 포함 전체 연혁 추적
-git log --follow --oneline -- "경기도/성남시/조례/성남시 의정동우회 설치 및 육성 조례/본문.md"
-
-# 폐지 자치법규 커밋만 조회
-git log --grep="^폐지/" -n 20 --oneline
+python tools/sync_elis.py --dry-run --verify-hashes --limit 10
 ```
 
 ## 출처 및 참고
 
 - 원천 데이터: 행정안전부 자치법규정보시스템(ELIS) 공개 본문·연혁·폐지 목록·별표 첨부 (`https://www.elis.go.kr`)
-- 장기 참조 시에는 커밋 해시 대신 `(elis_alr_no, elis_hist_no, 원문_sha256)` 조합과 태그(`as-of-2026-12-19-full`)를 사용하세요.
+- 장기 참조 시에는 움직이는 `main` 대신 고정 commit SHA 또는 태그와 `(elis_alr_no, elis_hist_no, raw_sha256)` 조합을 사용하세요.
