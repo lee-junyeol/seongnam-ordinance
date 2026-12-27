@@ -188,11 +188,13 @@ def load_corpus_provisions(repo_dir: Path) -> dict[str, ProvisionIndex]:
     if not root.exists():
         return corpus
     for path in sorted(root.rglob("본문.md")):
+        relpath = path.relative_to(repo_dir).as_posix()
+        if relpath.startswith("경기도/성남시/폐지/"):
+            continue
         text = path.read_text(encoding="utf-8")
         meta, body, err = parse_frontmatter(text)
         if err or not meta or not meta.get("자치법규명"):
             continue
-        relpath = path.relative_to(repo_dir).as_posix()
         name = meta["자치법규명"]
         corpus[title_key(name)] = parse_provisions(relpath, name, body)
     return corpus
@@ -357,11 +359,24 @@ def validate_file(
                     errors.append(f"`{dkey}` 유효하지 않은 날짜: `{val}`")
 
     if name and kind in VALID_KINDS:
-        expected_rel = f"경기도/성남시/{kind}/{name}/본문.md"
-        if relpath != expected_rel:
-            errors.append(
-                f"경로 불일치: 현재 `{relpath}` / 기대 `{expected_rel}`"
-            )
+        is_repealed_path = relpath.startswith("경기도/성남시/폐지/")
+        if is_repealed_path:
+            alr_no = meta.get("elis_alr_no") or ""
+            allowed_repealed = {f"경기도/성남시/폐지/{kind}/{name}/본문.md"}
+            if alr_no:
+                allowed_repealed.add(
+                    f"경기도/성남시/폐지/{kind}/{name} ({alr_no})/본문.md"
+                )
+            if relpath not in allowed_repealed:
+                errors.append(
+                    f"폐지 경로 불일치: 현재 `{relpath}` / 기대 `경기도/성남시/폐지/{kind}/{name}/본문.md`"
+                )
+        else:
+            expected_rel = f"경기도/성남시/{kind}/{name}/본문.md"
+            if relpath != expected_rel:
+                errors.append(
+                    f"경로 불일치: 현재 `{relpath}` / 기대 `{expected_rel}`"
+                )
 
     non_empty = [l for l in body.splitlines() if l.strip()]
     if name:

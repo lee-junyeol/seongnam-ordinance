@@ -225,8 +225,12 @@ def test_sync_elis_add_rename_delete_and_dry_run(tmp_path: Path):
     rem_res = sync_elis.apply_sync_commits(repo, updated_idx, rem_plan, dry_run=False, git_bin=git_bin)
     assert rem_res["committed"] is True
     assert not (repo / "경기도/성남시/조례/성남시 신규 조례/본문.md").exists()
+    repealed_file = repo / "경기도/성남시/폐지/조례/성남시 신규 조례/본문.md"
+    assert repealed_file.is_file()
+    assert "상태: '폐지'" in repealed_file.read_text(encoding="utf-8")
     final_idx = json.loads((repo / "index.json").read_text(encoding="utf-8"))
     assert final_idx["total_documents"] == 1
+    assert final_idx["repealed_documents_count"] == 1
 
 
 def _sample_md(name: str, body: str, kind: str = "조례") -> str:
@@ -301,3 +305,14 @@ def test_check_pr_validation_and_citations(tmp_path: Path):
     path_bad.write_text(_sample_md("성남시 다른 이름 규칙", "## 제1조(목적)\n내용.", kind="조례"), encoding="utf-8")
     errs_bad, _ = check_pr.validate_file(repo, rel_bad, corpus2)
     assert any("경로 불일치" in e for e in errs_bad)
+
+    # Valid repealed path passes
+    rel_rep = "경기도/성남시/폐지/조례/성남시 폐지 조례/본문.md"
+    path_rep = repo / rel_rep
+    path_rep.parent.mkdir(parents=True)
+    path_rep.write_text(
+        _sample_md("성남시 폐지 조례", "## 제1조(목적)\n내용.").replace("상태: '시행'", "상태: '폐지'"),
+        encoding="utf-8",
+    )
+    errs_rep, _ = check_pr.validate_file(repo, rel_rep, corpus2)
+    assert errs_rep == []

@@ -1031,18 +1031,48 @@ def apply_sync_commits(
             "versions": prev_versions,
         }
 
+    # Preserve repealed metadata & attachment summary across syncs.
+    repealed_docs = list(index_data.get("repealed_documents", []))
+    repealed_by_id = {str(d["id"]): d for d in repealed_docs}
+    repealed_counts = Counter(d["official_kind"] for d in repealed_docs)
+    repealed_total_versions = int(index_data.get("repealed_total_versions", sum(len(d.get("versions", [])) for d in repealed_docs)))
+    repealed_total_renames = int(index_data.get("repealed_total_renames", 0))
+    attachments_summary = index_data.get("attachments_summary")
+
     for rem in removals:
+        rem_id = str(rem["id"])
         rem_path = rem["path"]
+        existing_doc = docs_by_id.get(rem_id)
+        old_file = repo_dir / rem_path
+        kind_seg = sanitize_segment(rem["official_kind"])
+        name_seg = sanitize_segment(rem["name"])
+        dest_rel = f"경기도/성남시/폐지/{kind_seg}/{name_seg}/본문.md"
+        if (repo_dir / dest_rel).exists():
+            dest_rel = f"경기도/성남시/폐지/{kind_seg}/{name_seg} ({rem_id})/본문.md"
+
+        md_text = old_file.read_text(encoding="utf-8") if old_file.is_file() else ""
+        md_text = re.sub(r"(?m)^상태:\s*.*$", "상태: '폐지'", md_text, count=1)
         run_git(git_bin, ["rm", "--quiet", "--", rem_path], cwd=repo_dir)
-        _remove_empty_parents(repo_dir / rem_path, repo_dir)
+        _remove_empty_parents(old_file, repo_dir)
+        dest_file = repo_dir / dest_rel
+        dest_file.parent.mkdir(parents=True, exist_ok=True)
+        dest_file.write_text(md_text, encoding="utf-8")
+        run_git(git_bin, ["add", "--", dest_rel], cwd=repo_dir)
+
         active_id_by_path.pop(rem_path, None)
-        docs_by_id.pop(str(rem["id"]), None)
+        docs_by_id.pop(rem_id, None)
+        if existing_doc is not None:
+            moved_entry = dict(existing_doc)
+            moved_entry["status"] = "폐지"
+            moved_entry["path"] = dest_rel
+            repealed_by_id[rem_id] = moved_entry
+            repealed_counts[rem["official_kind"]] += 1
         msg = "\n".join(
             [
-                f"{rem['official_kind']}: {rem['name']} (폐지·목록제외)",
+                f"폐지/{rem['official_kind']}: {rem['name']} (폐지·목록제외)",
                 "",
                 f"기준일: {as_of}",
-                f"ELIS ID: {rem['id']}",
+                f"ELIS ID: {rem_id}",
                 f"이전경로: {rem_path}",
             ]
         )
@@ -1073,6 +1103,17 @@ def apply_sync_commits(
         "version_counts_by_kind": version_counts_by_kind,
         "documents": entries,
     }
+    if repealed_by_id:
+        rep_list = sorted(repealed_by_id.values(), key=lambda d: (d["path"], str(d["id"])))
+        updated_index["repealed_documents_count"] = len(rep_list)
+        updated_index["repealed_total_versions"] = repealed_total_versions
+        updated_index["repealed_total_renames"] = repealed_total_renames
+        updated_index["repealed_counts_by_kind"] = _ordered_kind_counts(
+            Counter(d["official_kind"] for d in rep_list)
+        )
+        updated_index["repealed_documents"] = rep_list
+    if attachments_summary is not None:
+        updated_index["attachments_summary"] = attachments_summary
     (repo_dir / "index.json").write_text(
         json.dumps(updated_index, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
