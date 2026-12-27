@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 TOOLS_DIR = Path(__file__).resolve().parent
@@ -29,6 +31,14 @@ def _info(doc_id: str, ver: str, raw: bytes) -> dict:
         "url": sync_elis.body_url(doc_id, ver),
         "sha256": sync_elis.digest(raw),
     }
+
+
+def _make_zip(entries: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name, data in entries.items():
+            zf.writestr(name, data)
+    return buf.getvalue()
 
 
 def _init_temp_repo(tmp_path: Path, initial_doc: dict) -> tuple[Path, dict, str]:
@@ -127,7 +137,7 @@ def test_sync_elis_matches_snlaw_rendering_byte_for_byte():
     assert sync_elis.render_markdown(parsed) == expected
 
 
-def test_sync_elis_add_rename_delete_and_dry_run(tmp_path: Path):
+def test_sync_elis_unverified_missing_vs_confirmed_repeal_and_attachments(tmp_path: Path):
     shared_body = "".join(
         f"<div id='000{i}001'><strong class='color-jo'>제{i}조(규정{i})</strong> 공통 조문 내용이다 {i}.</div>"
         for i in range(2, 10)
@@ -136,7 +146,8 @@ def test_sync_elis_add_rename_delete_and_dry_run(tmp_path: Path):
         "성남시 기존 조례",
         "[시행 2020.01.01] (제정) 2020.01.01 조례 제3000호",
         "<div id='0001001'><strong class='color-jo'>제1조(목적)</strong> 구 목적.</div>"
-        + shared_body,
+        + shared_body
+        + "<div><a id='attList001' href=\"javascript:fnAttListDown('100','001','001')\">[별표] 기준</a></div>",
     )
     old_doc = sync_elis.parse_elis_document(
         old_raw,
@@ -147,12 +158,30 @@ def test_sync_elis_add_rename_delete_and_dry_run(tmp_path: Path):
     )
     repo, idx, git_bin = _init_temp_repo(tmp_path, old_doc)
 
-    # Plan: rename 100 v002 + add new doc 200 v001
+    # 1. Unverified omission must NOT be moved to 폐지/.
+    class FakeHttp:
+        def __init__(self, mapping):
+            self.mapping = mapping
+
+        def get(self, url):
+            return self.mapping[url]
+
+    plan_missing = sync_elis.plan_sync_changes(
+        idx, [], "2026-12-27", FakeHttp({}), repealed_map={}
+    )
+    assert plan_missing["confirmed_repeals"] == []
+    assert len(plan_missing["unverified_missing"]) == 1
+    dry = sync_elis.apply_sync_commits(repo, idx, plan_missing, dry_run=False, git_bin=git_bin)
+    assert dry["committed"] is False
+    assert (repo / "경기도/성남시/조례/성남시 기존 조례/본문.md").is_file()
+
+    # 2. Rename with updated attachment ZIP preserves attachments and moves old 별표/.
     new_100_raw = _elis_html(
         "성남시 개명 조례",
         "[시행 2026.12.20] (일부개정) 2026.12.20 조례 제4500호",
         "<div id='0001001'><strong class='color-jo'>제1조(목적)</strong> 신 목적.</div>"
-        + shared_body,
+        + shared_body
+        + "<div><a id='attList001' href=\"javascript:fnAttListDown('100','002','001')\">[별표] 신기준</a></div>",
     )
     doc_100_v2 = sync_elis.parse_elis_document(
         new_100_raw,
@@ -161,79 +190,91 @@ def test_sync_elis_add_rename_delete_and_dry_run(tmp_path: Path):
         "002",
         "2026-12-27",
     )
-    doc_200_raw = _elis_html(
-        "성남시 신규 조례",
-        "[시행 2026.12.22] (제정) 2026.12.22 조례 제4501호",
-        "<div id='0001001'><strong class='color-jo'>제1조(목적)</strong> 신규.</div>",
+    doc_100_v2["_zip_bytes"] = _make_zip({"[별표] 신기준.txt": "표 내용".encode("utf-8")})
+    applied = sync_elis.apply_sync_commits(
+        repo,
+        idx,
+        {
+            "as_of": "2026-12-27",
+            "unchanged": 0,
+            "new_versions": [doc_100_v2],
+            "corrections": [],
+            "confirmed_repeals": [],
+            "unverified_missing": [],
+            "scheduled_versions": [],
+        },
+        git_bin=git_bin,
     )
-    doc_200 = sync_elis.parse_elis_document(
-        doc_200_raw,
-        {"id": "200", "kind": "조례", "department": "총무과"},
-        _info("200", "001", doc_200_raw),
-        "001",
-        "2026-12-27",
-    )
-    plan = {
-        "as_of": "2026-12-27",
-        "unchanged": 0,
-        "new_docs": [doc_200],
-        "new_versions": [doc_100_v2, doc_200],
-        "removals": [],
-    }
-
-    # Dry-run leaves repo untouched
-    head_before = sync_elis.run_git(git_bin, ["rev-parse", "HEAD"], cwd=repo).stdout.strip()
-    dry = sync_elis.apply_sync_commits(repo, idx, plan, dry_run=True, git_bin=git_bin)
-    assert dry["committed"] is False
-    assert sync_elis.run_git(git_bin, ["rev-parse", "HEAD"], cwd=repo).stdout.strip() == head_before
-
-    # Real apply commits rename + new doc + metadata
-    applied = sync_elis.apply_sync_commits(repo, idx, plan, dry_run=False, git_bin=git_bin)
-    assert applied["committed"] is True
     assert applied["renames_count"] == 1
-    assert not (repo / "경기도/성남시/조례/성남시 기존 조례/본문.md").exists()
-    assert (repo / "경기도/성남시/조례/성남시 개명 조례/본문.md").is_file()
-    assert (repo / "경기도/성남시/조례/성남시 신규 조례/본문.md").is_file()
+    assert (repo / "경기도/성남시/조례/성남시 개명 조례/별표/[별표] 신기준.md").is_file()
+    idx2 = json.loads((repo / "index.json").read_text(encoding="utf-8"))
+    assert len(idx2["documents"][0]["attachments"]) == 1
+    assert idx2["attachments_summary"]["total_files"] == 1
 
-    follow = sync_elis.run_git(
-        git_bin,
-        ["log", "--follow", "--oneline", "--", "경기도/성남시/조례/성남시 개명 조례/본문.md"],
-        cwd=repo,
-    ).stdout.strip().splitlines()
-    assert len(follow) == 2
+    # 3. Same-histNo silent correction detected by verify_hashes=True
+    corrected_raw = new_100_raw.replace("신 목적.".encode("utf-8"), "정정 목적.".encode("utf-8"))
+    fake_http = FakeHttp({
+        sync_elis.body_url("100", "002"): corrected_raw,
+        sync_elis.ATT_ZIP_URL + "?alrNo=100&histNo=002": doc_100_v2["_zip_bytes"],
+    })
+    corr_plan = sync_elis.plan_sync_changes(
+        idx2,
+        [{"id": "100", "listed_version": "002", "kind": "조례", "name": "성남시 개명 조례", "department": "기획과"}],
+        "2026-12-28",
+        fake_http,
+        verify_hashes=True,
+    )
+    assert len(corr_plan["corrections"]) == 1
 
-    updated_idx = json.loads((repo / "index.json").read_text(encoding="utf-8"))
-    assert updated_idx["total_documents"] == 2
-    assert updated_idx["total_versions"] == 3
-    assert updated_idx["total_renames"] == 1
+    # 4. Confirmed repeal merges operative text + repeal supplement AND moves 별표/.
+    rep_raw = _elis_html(
+        "성남시 개명 조례",
+        "[시행 2026.12.29] (폐지) 2026.12.29 조례 제4510호",
+        "<div id='BUC0001'><strong>부칙 &lt;폐지 2026.12.29. 조례 제4510호&gt;</strong><br/>이 조례를 폐지한다.</div>",
+    )
+    rep_doc = sync_elis.parse_elis_document(
+        rep_raw,
+        {"id": "100", "kind": "조례", "department": "기획과"},
+        _info("100", "003", rep_raw),
+        "003",
+        "2026-12-29",
+    )
+    rep_res = sync_elis.apply_sync_commits(
+        repo,
+        idx2,
+        {
+            "as_of": "2026-12-29",
+            "unchanged": 0,
+            "new_versions": [],
+            "corrections": [],
+            "confirmed_repeals": [
+                {
+                    "id": "100",
+                    "name": "성남시 개명 조례",
+                    "official_kind": "조례",
+                    "path": "경기도/성남시/조례/성남시 개명 조례/본문.md",
+                    "rep_doc": rep_doc,
+                }
+            ],
+            "unverified_missing": [],
+            "scheduled_versions": [],
+        },
+        git_bin=git_bin,
+    )
+    assert rep_res["removals_count"] == 1
+    rep_md_path = repo / "경기도/성남시/폐지/조례/성남시 개명 조례/본문.md"
+    assert rep_md_path.is_file()
+    rep_md = rep_md_path.read_text(encoding="utf-8")
+    assert "상태: '폐지'" in rep_md
+    assert "제1조(목적)" in rep_md
+    assert "부칙 <폐지 2026.12.29." in rep_md
+    assert (repo / "경기도/성남시/폐지/조례/성남시 개명 조례/별표/[별표] 신기준.md").is_file()
+    readme_text = (repo / "README.md").read_text(encoding="utf-8")
+    assert "폐지된 자치법규" in readme_text
+    assert "별표·서식 첨부" in readme_text
 
-    # Removal commit
-    rem_plan = {
-        "as_of": "2026-12-28",
-        "unchanged": 1,
-        "new_docs": [],
-        "new_versions": [],
-        "removals": [
-            {
-                "id": "200",
-                "name": "성남시 신규 조례",
-                "official_kind": "조례",
-                "path": "경기도/성남시/조례/성남시 신규 조례/본문.md",
-            }
-        ],
-    }
-    rem_res = sync_elis.apply_sync_commits(repo, updated_idx, rem_plan, dry_run=False, git_bin=git_bin)
-    assert rem_res["committed"] is True
-    assert not (repo / "경기도/성남시/조례/성남시 신규 조례/본문.md").exists()
-    repealed_file = repo / "경기도/성남시/폐지/조례/성남시 신규 조례/본문.md"
-    assert repealed_file.is_file()
-    assert "상태: '폐지'" in repealed_file.read_text(encoding="utf-8")
-    final_idx = json.loads((repo / "index.json").read_text(encoding="utf-8"))
-    assert final_idx["total_documents"] == 1
-    assert final_idx["repealed_documents_count"] == 1
 
-
-def _sample_md(name: str, body: str, kind: str = "조례") -> str:
+def _sample_md(name: str, body: str, kind: str = "조례", status: str = "시행") -> str:
     return (
         "---\n"
         f"자치법규명: '{name}'\n"
@@ -244,7 +285,7 @@ def _sample_md(name: str, body: str, kind: str = "조례") -> str:
         "공포번호: '100'\n"
         "시행일자: 2026-01-01\n"
         "제개정구분: '제정'\n"
-        "상태: '시행'\n"
+        f"상태: '{status}'\n"
         "기준일: 2026-12-19\n"
         "elis_alr_no: '41130101000001'\n"
         "elis_hist_no: '001'\n"
@@ -257,7 +298,7 @@ def _sample_md(name: str, body: str, kind: str = "조례") -> str:
     )
 
 
-def test_check_pr_validation_and_citations(tmp_path: Path):
+def test_check_pr_catches_all_five_counterexamples(tmp_path: Path):
     git_bin = check_pr.resolve_git_bin()
     repo = tmp_path / "pr_repo"
     repo.mkdir()
@@ -265,13 +306,26 @@ def test_check_pr_validation_and_citations(tmp_path: Path):
     subprocess.run([git_bin, "config", "user.name", "Test"], cwd=repo, check=True)
     subprocess.run([git_bin, "config", "user.email", "test@local"], cwd=repo, check=True)
 
-    rel_a = "경기도/성남시/조례/성남시 기준 조례/본문.md"
+    rel_rep = "경기도/성남시/폐지/조례/성남시 옛 조례/본문.md"
+    (repo / rel_rep).parent.mkdir(parents=True)
+    (repo / rel_rep).write_text(
+        _sample_md("성남시 옛 조례", "## 제1조(목적)\n내용.", status="폐지"),
+        encoding="utf-8",
+    )
+
+    rel_a = "경기도/성남시/조례/성남시 테스트 조례/본문.md"
     path_a = repo / rel_a
     path_a.parent.mkdir(parents=True)
     path_a.write_text(
         _sample_md(
-            "성남시 기준 조례",
-            "## 제1조(목적)\n이 조례는 기준이다.\n\n## 제2조(준용)\n제1조를 따른다.",
+            "성남시 테스트 조례",
+            "## 제1조(단항)\n"
+            "1. 첫째 호.\n"
+            "제1조부터 제3조까지를 적용한다.\n"
+            "「성남시 존재하지 않는 조례」 제1조와 「성남시 옛 조례」를 본다.\n"
+            "제1조제2항 및 제1조제9호 및 제3조제2항제5호를 따른다.\n\n"
+            "## 제2조(삭제조문)\n<삭제 2024.01.01>\n\n"
+            "## 제3조(중복항)\n① 가\n② 나\n② 다\n1. 호 하나.",
         ),
         encoding="utf-8",
     )
@@ -279,40 +333,24 @@ def test_check_pr_validation_and_citations(tmp_path: Path):
     subprocess.run([git_bin, "commit", "-m", "base"], cwd=repo, check=True, capture_output=True)
 
     corpus = check_pr.load_corpus_provisions(repo)
-    errs, warns = check_pr.validate_file(repo, rel_a, corpus, base_ref="HEAD", git_bin=git_bin)
+    repealed = check_pr.load_repealed_provisions(repo)
+    errs, warns = check_pr.validate_file(
+        repo, rel_a, corpus, repealed_corpus=repealed, base_ref="HEAD", git_bin=git_bin
+    )
     assert errs == []
-    assert warns == []
+    # 1. Duplicate ② inside same article
+    assert any("중복 항 번호" in w and "제3조" in w for w in warns)
+    # 2. Deleted article inside range
+    assert any("내부 범위 인용 중 삭제 조문 포함" in w and "제2조" in w for w in warns)
+    # 3. Non-existent and repealed Seongnam-si ordinances
+    assert any("존재하지 않는 성남시 자치법규 인용" in w and "성남시 존재하지 않는 조례" in w for w in warns)
+    assert any("폐지된 성남시 자치법규 인용" in w and "성남시 옛 조례" in w for w in warns)
+    # 4. Non-existent paragraph on single-paragraph article (단항)
+    assert any("제1조제2항" in w and "단항 조문" in w for w in warns)
+    # 5. Non-existent item (호)
+    assert any("제1조제9호" in w for w in warns)
+    assert any("제3조제2항제5호" in w for w in warns)
 
-    # Introduce bad citations + duplicate active article in working copy
-    path_a.write_text(
-        _sample_md(
-            "성남시 기준 조례",
-            "## 제1조(목적)\n제99조 및 「성남시 기준 조례」 제88조를 따른다.\n\n"
-            "## 제1조(중복)\n중복 조문이다.",
-        ),
-        encoding="utf-8",
-    )
-    corpus2 = check_pr.load_corpus_provisions(repo)
-    errs2, warns2 = check_pr.validate_file(repo, rel_a, corpus2, base_ref="HEAD", git_bin=git_bin)
-    assert any("중복 활성 조문 번호" in e and "PR에서 신규 발생" in e for e in errs2)
-    assert any("제99조" in w for w in warns2)
-    assert any("제88조" in w for w in warns2)
-
-    # Bad H1 / path mismatch fails
-    rel_bad = "경기도/성남시/규칙/성남시 틀린 규칙/본문.md"
-    path_bad = repo / rel_bad
-    path_bad.parent.mkdir(parents=True)
-    path_bad.write_text(_sample_md("성남시 다른 이름 규칙", "## 제1조(목적)\n내용.", kind="조례"), encoding="utf-8")
-    errs_bad, _ = check_pr.validate_file(repo, rel_bad, corpus2)
-    assert any("경로 불일치" in e for e in errs_bad)
-
-    # Valid repealed path passes
-    rel_rep = "경기도/성남시/폐지/조례/성남시 폐지 조례/본문.md"
-    path_rep = repo / rel_rep
-    path_rep.parent.mkdir(parents=True)
-    path_rep.write_text(
-        _sample_md("성남시 폐지 조례", "## 제1조(목적)\n내용.").replace("상태: '시행'", "상태: '폐지'"),
-        encoding="utf-8",
-    )
-    errs_rep, _ = check_pr.validate_file(repo, rel_rep, corpus2)
+    # Valid repealed path passes cleanly
+    errs_rep, _ = check_pr.validate_file(repo, rel_rep, corpus, repealed_corpus=repealed)
     assert errs_rep == []

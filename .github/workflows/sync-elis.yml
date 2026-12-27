@@ -15,6 +15,11 @@ on:
         required: false
         default: false
         type: boolean
+      verify_hashes:
+        description: "동일 판본 원문 HTML/첨부 ZIP 해시 정밀 검사"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -37,13 +42,18 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install dependencies
-        run: python -m pip install -r tools/requirements.txt
+      - name: Install system and Python dependencies
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
+          python -m pip install -r tools/requirements.txt
+          python -m pip install pyhwp || echo "pyhwp install skipped; original HWP binaries will still be preserved"
 
       - name: Run incremental ELIS sync
         env:
           INPUT_AS_OF: ${{ inputs.as_of }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_VERIFY_HASHES: ${{ inputs.verify_hashes }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           args=(tools/sync_elis.py --repo-dir .)
           if [ -n "$INPUT_AS_OF" ]; then
@@ -51,6 +61,11 @@ jobs:
           fi
           if [ "$INPUT_DRY_RUN" = "true" ]; then
             args+=(--dry-run)
+          fi
+          if [ "$INPUT_VERIFY_HASHES" = "true" ]; then
+            args+=(--verify-hashes)
+          elif [ "$EVENT_NAME" = "schedule" ] && [ "$(date -u +%u)" = "1" ]; then
+            args+=(--verify-hashes)
           fi
           python "${args[@]}"
 

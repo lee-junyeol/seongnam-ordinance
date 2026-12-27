@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Self-contained PR and corpus validator for 경기도 성남시 자치법규."""
+"""Self-contained PR and corpus validator for 경기도 성남시 자치법규.
+
+NOTE: This validator provides lightweight structural & citation checks for PRs.
+It does NOT replace SNLaw's raw-HTML-anchored Lean 4 formal verification pipeline.
+"""
 from __future__ import annotations
 
 import argparse
@@ -41,16 +45,22 @@ DEL_MARKER_RE = re.compile(
 )
 PARAGRAPH_CHARS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳㉑㉒㉓㉔㉕㉖㉗㉘㉙㉚㉛㉜㉝㉞㉟"
 PARAGRAPH_START_RE = re.compile(rf"^\s*([{PARAGRAPH_CHARS}])")
+ITEM_START_RE = re.compile(r"^\s*(\d+)\.\s+")
 EDITORIAL_RE = re.compile(r"<[^<>]*>|\[[^\]]*\]")
-EXT_REF_RE = re.compile(r"「[^」]+」")
+CROSS_TITLE_RE = re.compile(r"「\s*(성남시[^」]+?)\s*」")
+LAW_TITLE_SUFFIX_RE = re.compile(
+    r"(?:조례|규칙|규정|지침|강령|헌장|훈령|예규|세칙)$"
+)
 CROSS_REF_RE = re.compile(
     r"「\s*(성남시[^」]+?)\s*」\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?"
+    r"(?:\s*제\s*(\d+)\s*항)?(?:\s*제\s*(\d+)\s*호)?"
 )
 INTERNAL_RANGE_RE = re.compile(
     r"제\s*(\d+)\s*조(?:\s*의\s*(\d+))?\s*부터\s*제\s*(\d+)\s*조(?:\s*의\s*(\d+))?\s*까지"
 )
 INTERNAL_CITE_RE = re.compile(
-    r"(?:(?P<prefix>[가-힣]{1,6})\s+)?제\s*(?P<art>\d+)\s*조(?:\s*의\s*(?P<sub>\d+))?(?:\s*제\s*(?P<para>\d+)\s*항)?"
+    r"(?:(?P<prefix>[가-힣]{1,6})\s+)?제\s*(?P<art>\d+)\s*조(?:\s*의\s*(?P<sub>\d+))?"
+    r"(?:\s*제\s*(?P<para>\d+)\s*항)?(?:\s*제\s*(?P<item>\d+)\s*호)?"
 )
 EXTERNAL_PREFIX_TOKENS = {
     "법",
@@ -141,18 +151,24 @@ class ProvisionIndex:
     paragraphs_by_article: dict[tuple[int, int], list[int]] = field(
         default_factory=dict
     )
+    items_by_scope: dict[tuple[int, int, int], set[int]] = field(
+        default_factory=dict
+    )
+    items_by_article: dict[tuple[int, int], set[int]] = field(
+        default_factory=dict
+    )
     main_body: str = ""
 
 
 def parse_provisions(relpath: str, name: str, body: str) -> ProvisionIndex:
     idx = ProvisionIndex(path=relpath, name=name)
-    # Split off 부칙 and 별표·서식 sections for main-body indexing.
     main_body = re.split(r"\n##\s+(?:부칙|별표·서식)", body, maxsplit=1)[0]
     idx.main_body = main_body
     lines = main_body.splitlines()
 
     seen_active: Counter = Counter()
     current_art: tuple[int, int] | None = None
+    current_para = 0
     current_is_deleted = False
 
     for i, line in enumerate(lines):
@@ -161,6 +177,7 @@ def parse_provisions(relpath: str, name: str, body: str) -> ProvisionIndex:
             key = (int(m.group(1)), int(m.group(2) or 0))
             next_line = lines[i + 1] if i + 1 < len(lines) else ""
             current_art = key
+            current_para = 0
             if DEL_MARKER_RE.match(next_line):
                 current_is_deleted = True
                 idx.deleted_articles.add(key)
@@ -169,12 +186,22 @@ def parse_provisions(relpath: str, name: str, body: str) -> ProvisionIndex:
                 seen_active[key] += 1
                 idx.active_articles.add(key)
                 idx.paragraphs_by_article.setdefault(key, [])
+                idx.items_by_article.setdefault(key, set())
             continue
-        if current_art is not None and not current_is_deleted:
-            pm = PARAGRAPH_START_RE.match(line)
-            if pm:
-                pnum = PARAGRAPH_CHARS.index(pm.group(1)) + 1
-                idx.paragraphs_by_article[current_art].append(pnum)
+        if current_art is None or current_is_deleted:
+            continue
+        pm = PARAGRAPH_START_RE.match(line)
+        if pm:
+            pnum = PARAGRAPH_CHARS.index(pm.group(1)) + 1
+            current_para = pnum
+            idx.paragraphs_by_article[current_art].append(pnum)
+            continue
+        im = ITEM_START_RE.match(line)
+        if im:
+            inum = int(im.group(1))
+            scope = (current_art[0], current_art[1], current_para)
+            idx.items_by_scope.setdefault(scope, set()).add(inum)
+            idx.items_by_article.setdefault(current_art, set()).add(inum)
 
     idx.duplicate_articles = Counter(
         {k: c for k, c in seen_active.items() if c > 1}
@@ -200,30 +227,84 @@ def load_corpus_provisions(repo_dir: Path) -> dict[str, ProvisionIndex]:
     return corpus
 
 
+def load_repealed_provisions(repo_dir: Path) -> dict[str, ProvisionIndex]:
+    repealed: dict[str, ProvisionIndex] = {}
+    root = repo_dir / "경기도" / "성남시" / "폐지"
+    if not root.exists():
+        return repealed
+    for path in sorted(root.rglob("본문.md")):
+        relpath = path.relative_to(repo_dir).as_posix()
+        text = path.read_text(encoding="utf-8")
+        meta, body, err = parse_frontmatter(text)
+        if err or not meta or not meta.get("자치법규명"):
+            continue
+        name = meta["자치법규명"]
+        repealed[title_key(name)] = parse_provisions(relpath, name, body)
+    return repealed
+
+
 def _strip_non_operative(text: str) -> str:
     return EDITORIAL_RE.sub(lambda m: " " * len(m.group(0)), text)
+
+
+def _valid_paragraphs(prov: ProvisionIndex, art_key: tuple[int, int]) -> set[int]:
+    paras = prov.paragraphs_by_article.get(art_key, [])
+    if not paras:
+        return {1}
+    valid = set(paras)
+    if paras[0] == 2:
+        valid.add(1)
+    return valid
+
+
+def _has_item(
+    prov: ProvisionIndex,
+    art_key: tuple[int, int],
+    para_num: int | None,
+    item_num: int,
+) -> bool:
+    if para_num is not None:
+        scoped = set(prov.items_by_scope.get((art_key[0], art_key[1], para_num), set()))
+        if para_num == 1:
+            scoped |= prov.items_by_scope.get((art_key[0], art_key[1], 0), set())
+        return item_num in scoped
+    return item_num in prov.items_by_article.get(art_key, set())
 
 
 def _check_citations(
     prov: ProvisionIndex,
     corpus: dict[str, ProvisionIndex],
+    repealed_corpus: dict[str, ProvisionIndex] | None = None,
 ) -> list[str]:
     warnings: list[str] = []
     seen_warnings: set[str] = set()
+    self_key = title_key(prov.name)
 
     def add_warn(msg: str) -> None:
         if msg not in seen_warnings:
             seen_warnings.add(msg)
             warnings.append(msg)
 
-    lines = prov.main_body.splitlines()
-    for line in lines:
+    for line in prov.main_body.splitlines():
         if line.startswith("#") or DEL_MARKER_RE.match(line):
             continue
         cleaned = _strip_non_operative(line)
-        # 1. Cross-ordinance citations: 「성남시 ...」 제N조(의M)
+
+        # 1a. Check quoted Seongnam-si ordinance titles for missing/repealed targets.
+        for tm in CROSS_TITLE_RE.finditer(cleaned):
+            cited_title = " ".join(tm.group(1).split())
+            ckey = title_key(cited_title)
+            if ckey == self_key or not LAW_TITLE_SUFFIX_RE.search(cited_title):
+                continue
+            if ckey not in corpus:
+                if repealed_corpus and ckey in repealed_corpus:
+                    add_warn(f"폐지된 성남시 자치법규 인용: `「{cited_title}」`")
+                else:
+                    add_warn(f"존재하지 않는 성남시 자치법규 인용: `「{cited_title}」`")
+
+        # 1b. Cross-ordinance article/paragraph/item citations.
         for cm in CROSS_REF_RE.finditer(cleaned):
-            cited_title = cm.group(1).strip()
+            cited_title = " ".join(cm.group(1).split())
             target_key = (int(cm.group(2)), int(cm.group(3) or 0))
             target = corpus.get(title_key(cited_title))
             if target is None:
@@ -237,14 +318,29 @@ def _check_citations(
                 add_warn(
                     f"교차 인용 확인 필요: `「{cited_title}」 {format_art(target_key)}` ({state})"
                 )
+                continue
+            para_str, item_str = cm.group(4), cm.group(5)
+            para_num = int(para_str) if para_str else None
+            if para_num is not None and para_num not in _valid_paragraphs(target, target_key):
+                add_warn(
+                    f"교차 인용 항 번호 확인 필요: `「{cited_title}」 {format_art(target_key)}제{para_num}항`"
+                )
+            if item_str is not None:
+                item_num = int(item_str)
+                if not _has_item(target, target_key, para_num, item_num):
+                    p_label = f"제{para_num}항" if para_num is not None else ""
+                    add_warn(
+                        f"교차 인용 호 번호 확인 필요: `「{cited_title}」 {format_art(target_key)}{p_label}제{item_num}호`"
+                    )
 
         # Mask 「...」 references and following article token before internal check.
         internal_scan = re.sub(
-            r"「[^」]+」(?:\s*제\s*\d+\s*조(?:\s*의\s*\d+)?(?:\s*제\s*\d+\s*항)?(?:\s*부터\s*제\s*\d+\s*조(?:\s*의\s*\d+)?까지)?)?",
+            r"「[^」]+」(?:\s*제\s*\d+\s*조(?:\s*의\s*\d+)?(?:\s*제\s*\d+\s*항)?(?:\s*제\s*\d+\s*호)?(?:\s*부터\s*제\s*\d+\s*조(?:\s*의\s*\d+)?까지)?)?",
             " ",
             cleaned,
         )
-        # 2. Internal ranges: 제N조부터 제M조까지 (main articles without sub-articles)
+
+        # 2. Internal ranges: 제N조부터 제M조까지 (flag both missing AND deleted mid-range).
         for rm in INTERNAL_RANGE_RE.finditer(internal_scan):
             s_art, s_sub = int(rm.group(1)), int(rm.group(2) or 0)
             e_art, e_sub = int(rm.group(3)), int(rm.group(4) or 0)
@@ -255,21 +351,33 @@ def _check_citations(
                     if (a, 0) not in prov.active_articles
                     and (a, 0) not in prov.deleted_articles
                 ]
+                deleted_mid = [
+                    (a, 0)
+                    for a in range(s_art, e_art + 1)
+                    if (a, 0) in prov.deleted_articles
+                ]
                 if missing:
                     sample = ", ".join(format_art(k) for k in missing[:3])
                     add_warn(
                         f"내부 범위 인용 확인 필요: `제{s_art}조부터 제{e_art}조까지` 중 {sample} 없음"
                     )
+                if deleted_mid:
+                    sample = ", ".join(format_art(k) for k in deleted_mid[:3])
+                    add_warn(
+                        f"내부 범위 인용 중 삭제 조문 포함: `제{s_art}조부터 제{e_art}조까지` 중 {sample} 삭제됨"
+                    )
 
-        # 3. Single internal article/paragraph citations
+        # 3. Single internal article/paragraph/item citations.
         for im in INTERNAL_CITE_RE.finditer(internal_scan):
             prefix = im.group("prefix") or ""
             if prefix in EXTERNAL_PREFIX_TOKENS:
                 continue
-            # Also skip if immediately preceded by "같은 " + law word.
             start = im.start("art")
             context_before = internal_scan[max(0, start - 16) : start]
-            if re.search(r"(?:같은|해당|그|동)\s*(?:법|영|규칙|조례|시행령|시행규칙)\s*제?\s*$", context_before):
+            if re.search(
+                r"(?:같은|해당|그|동)\s*(?:법|영|규칙|조례|시행령|시행규칙)\s*제?\s*$",
+                context_before,
+            ):
                 continue
             if re.search(r"(?:법|영|조례|시행령|시행규칙)\s*제?\s*$", context_before):
                 continue
@@ -282,13 +390,24 @@ def _check_citations(
                 else:
                     add_warn(f"내부 인용 미확인 조문: `{format_art(art_key)}`")
                 continue
+
             para_str = im.group("para")
-            if para_str:
-                para_num = int(para_str)
-                paras = prov.paragraphs_by_article.get(art_key, [])
-                if paras and para_num not in paras:
+            item_str = im.group("item")
+            para_num = int(para_str) if para_str else None
+            if para_num is not None:
+                valid_paras = _valid_paragraphs(prov, art_key)
+                if para_num not in valid_paras:
+                    kind_note = " (단항 조문)" if not prov.paragraphs_by_article.get(art_key) else ""
                     add_warn(
-                        f"내부 인용 항 번호 확인 필요: `{format_art(art_key)}제{para_num}항`"
+                        f"내부 인용 항 번호 확인 필요: `{format_art(art_key)}제{para_num}항`{kind_note}"
+                    )
+                    continue
+            if item_str is not None:
+                item_num = int(item_str)
+                if not _has_item(prov, art_key, para_num, item_num):
+                    p_label = f"제{para_num}항" if para_num is not None else ""
+                    add_warn(
+                        f"내부 인용 호 번호 확인 필요: `{format_art(art_key)}{p_label}제{item_num}호`"
                     )
 
     return warnings
@@ -321,6 +440,7 @@ def validate_file(
     relpath: str,
     corpus: dict[str, ProvisionIndex],
     *,
+    repealed_corpus: dict[str, ProvisionIndex] | None = None,
     base_ref: str | None = None,
     git_bin: str | None = None,
     strict_citations: bool = False,
@@ -388,7 +508,6 @@ def validate_file(
 
     if name and not errors:
         prov = parse_provisions(relpath, name, body)
-        # Duplicate active articles
         if prov.duplicate_articles:
             base_dups = (
                 _get_base_duplicate_counts(git_bin, repo_dir, base_ref, relpath)
@@ -402,11 +521,9 @@ def validate_file(
                 else:
                     warnings.append(msg)
 
-        # Paragraph sequence checks
         for art_key, paras in sorted(prov.paragraphs_by_article.items()):
             if not paras:
                 continue
-            # ELIS sometimes omits ① on the first paragraph when body starts on the heading line.
             effective_paras = [1] + paras if paras[0] == 2 else paras
             expected = list(range(1, len(effective_paras) + 1))
             if len(set(effective_paras)) != len(effective_paras):
@@ -418,8 +535,7 @@ def validate_file(
                     f"항 번호 순서 불연속: `{format_art(art_key)}` ({paras})"
                 )
 
-        # Citation checks
-        cite_warns = _check_citations(prov, corpus)
+        cite_warns = _check_citations(prov, corpus, repealed_corpus)
         if strict_citations:
             errors.extend(cite_warns)
         else:
@@ -520,12 +636,14 @@ def main() -> int:
         return 2
 
     corpus = load_corpus_provisions(repo_dir)
+    repealed_corpus = load_repealed_provisions(repo_dir)
     findings: list[tuple[str, list[str], list[str]]] = []
     for relpath in targets:
         errs, warns = validate_file(
             repo_dir,
             relpath,
             corpus,
+            repealed_corpus=repealed_corpus,
             base_ref=args.base,
             git_bin=git_bin,
             strict_citations=args.strict_citations,
