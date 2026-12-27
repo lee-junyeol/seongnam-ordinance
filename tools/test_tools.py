@@ -192,7 +192,7 @@ def _mk_std_doc(
         {"id": "41130000000001", "kind": "조례", "department": "시험과"},
         _info("41130000000001", ver, raw),
         ver,
-        "2026-12-27",
+        "2026-12-19",
     )
     return raw, doc
 
