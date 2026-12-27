@@ -1059,9 +1059,9 @@ def test_f02_workflow_runner_temp_isolation_and_real_apply(tmp_path: Path):
 
 
 def test_f03_scheduled_evidence_preservation_and_verifier_enforcement(tmp_path: Path):
-    repo_root = TOOLS_DIR.parent
-    real_idx = json.loads((repo_root / "index.json").read_text(encoding="utf-8"))
-    real_sched = json.loads(json.dumps(real_idx["scheduled_versions"]))
+    fixture_path = TOOLS_DIR / "fixtures" / "scheduled-v3-final.json"
+    assert fixture_path.is_file(), "Pinned scheduled-v3-final fixture missing"
+    real_sched = json.loads(fixture_path.read_text(encoding="utf-8"))
     assert len(real_sched) == 3
 
     _, base = _mk_std_doc()
@@ -1116,14 +1116,31 @@ def test_f03_scheduled_evidence_preservation_and_verifier_enforcement(tmp_path: 
     assert any(h["reason"] == "scheduled_version_disappeared_unverified" and h["id"] == bare_sched[0]["id"] for h in plan_miss["holds"])
     assert len(plan_miss["scheduled_versions"]) == 3
 
-    # 5. Confirmed promotion removes scheduled key cleanly (direct reconcile unit check)
+    # 5. Confirmed promotion removes scheduled key cleanly (both due items promoted -> no HOLD;
+    #    only one promoted -> remaining due item emits scheduled_effective_due_unconfirmed HOLD)
     rec_prom, holds_prom = sync_elis.reconcile_scheduled_versions(
+        real_sched, bare_sched[2:],
+        promoted_keys={
+            (real_sched[0]["id"], real_sched[0]["version"]),
+            (real_sched[1]["id"], real_sched[1]["version"]),
+        },
+        as_of="2027-01-01",
+    )
+    assert holds_prom == []
+    assert len(rec_prom) == 1
+
+    rec_partial, holds_partial = sync_elis.reconcile_scheduled_versions(
         real_sched, bare_sched[1:],
         promoted_keys={(real_sched[0]["id"], real_sched[0]["version"])},
         as_of="2027-01-01",
     )
-    assert holds_prom == []
-    assert len(rec_prom) == 2
+    assert len(rec_partial) == 2
+    assert any(
+        h["reason"] == "scheduled_effective_due_unconfirmed"
+        and h["id"] == real_sched[1]["id"]
+        and h["version"] == real_sched[1]["version"]
+        for h in holds_partial
+    )
 
     # 6. verify_archive rejects all scheduled evidence tamperings
     def check_sched_tamper(label: str, fn) -> dict:
@@ -1149,3 +1166,209 @@ def test_f03_scheduled_evidence_preservation_and_verifier_enforcement(tmp_path: 
             "source_url": i["documents"][0]["source_url"],
         }),
     )["ok"]
+
+
+# ---------------------------------------------------------------------------
+# Archive v3 Operational Release Gate Tests (G-01, G-02)
+# ---------------------------------------------------------------------------
+
+def test_g01_scheduled_counts_decoupled_from_live_index(tmp_path: Path):
+    fixture_path = TOOLS_DIR / "fixtures" / "scheduled-v3-final.json"
+    assert fixture_path.is_file()
+    fixture_sched = json.loads(fixture_path.read_text(encoding="utf-8"))
+    assert len(fixture_sched) == 3
+
+    extra_unverified = {
+        "id": "41130999999999",
+        "version": "001",
+        "name": "성남시 추가 예정 조례",
+        "kind": "조례",
+        "amendment_date": "2026-12-20",
+        "change": "제정",
+        "source_url": sync_elis.body_url("41130999999999", "001"),
+        "evidence_status": "listing_only_unverified",
+        "legal_effect_confirmed": False,
+        "note": "ELIS listing observed only; raw HTML evidence not yet verified.",
+    }
+    cases = {
+        "zero": [],
+        "one": [fixture_sched[2]],
+        "three": fixture_sched,
+        "four": fixture_sched + [extra_unverified],
+    }
+    for label, sched_list in cases.items():
+        _, base = _mk_std_doc()
+        repo, idx, git = _init_temp_repo(tmp_path / f"g01_{label}", base)
+        idx["scheduled_versions"] = json.loads(json.dumps(sched_list))
+        (repo / "index.json").write_text(json.dumps(idx, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        if sync_elis.run_git(git, ["status", "--porcelain"], cwd=repo).stdout.strip():
+            sync_elis.run_git(git, ["add", "index.json"], cwd=repo)
+            sync_elis._commit_with_date(git, repo, f"sched {label}", "2026-12-19")
+        v = verify_archive.verify_archive(repo)
+        assert v["ok"] is True, f"{label}: {v['errors']}"
+
+
+def test_g02_scheduled_due_date_boundaries_and_fail_closed_recovery(tmp_path: Path):
+    fixture_sched = json.loads((TOOLS_DIR / "fixtures" / "scheduled-v3-final.json").read_text(encoding="utf-8"))
+    git_bin = sync_elis.resolve_git_bin()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    sync_elis.run_git(git_bin, ["init", "-b", "main"], cwd=repo)
+    sync_elis.run_git(git_bin, ["config", "user.name", "Test"], cwd=repo)
+    sync_elis.run_git(git_bin, ["config", "user.email", "test@local"], cwd=repo)
+
+    specs = [
+        ("41130104201054", "004", "성남시 복지이음정보센터 설치 및 운영 조례", "조례"),
+        ("41130104201055", "004", "성남시 복지이음정보센터 설치 및 운영 조례 시행규칙", "규칙"),
+        ("41130104204012", "001", "성남시 임산부ㆍ영유아 가족배려주차구획 설치 및 운영에 관한 조례", "조례"),
+    ]
+    doc_entries = []
+    kind_counts: dict[str, int] = {}
+    for did, ver, name, kind in specs:
+        raw = _elis_html(
+            name,
+            f"[시행 2025.01.01] (일부개정) 2025.01.01 {kind} 제4001호",
+            "<div id='0001001'><strong class='color-jo'>제1조(목적)</strong> 목적.</div>",
+        )
+        doc = sync_elis.parse_elis_document(
+            raw, {"id": did, "kind": kind, "department": "복지과"}, _info(did, ver, raw), ver, "2026-12-19"
+        )
+        rel = sync_elis.doc_relpath(doc)
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        md_bytes = sync_elis.render_markdown(doc).encode("utf-8")
+        p.write_bytes(md_bytes)
+        md_sha = sync_elis.digest(md_bytes)
+        sub_sha = sync_elis.compute_substantive_content_hash(doc)
+        doc_entries.append({
+            "id": did, "version": ver, "name": name, "official_kind": kind, "department": "복지과",
+            "promulgated": "2025-01-01", "effective": "2025-01-01", "number": "4001", "change": "일부개정",
+            "status": "시행", "doc_as_of": "2026-12-19", "history_count": 1, "exported_versions": 1,
+            "sha256": doc["sha256"], "markdown_sha256": md_sha, "substantive_sha256": sub_sha,
+            "attachment_status": "no_attachment", "source_url": doc["source_url"], "path": rel,
+            "versions": [{
+                "revision_seq": 1, "revision_kind": "enactment_or_amendment", "version": ver, "name": name,
+                "official_kind": kind, "promulgated": "2025-01-01", "effective": "2025-01-01",
+                "number": "4001", "change": "일부개정", "status": "시행", "sha256": doc["sha256"],
+                "markdown_sha256": md_sha, "substantive_sha256": sub_sha,
+                "source_url": doc["source_url"], "path": rel, "previous_path": None,
+            }],
+        })
+        kind_counts[kind] = kind_counts.get(kind, 0) + 1
+
+    act_sum = sync_elis.recompute_attachments_summary(doc_entries, scope="active_only")
+    rep_sum = sync_elis.recompute_attachments_summary([], scope="repealed_only")
+    idx = {
+        "schema_version": "1.1.0", "mode": "history", "as_of": "2026-12-19",
+        "institution": "경기도 성남시", "jurisdiction": "경기도 성남시",
+        "total_documents": 3, "total_versions": 3, "total_renames": 0,
+        "counts_by_kind": kind_counts, "version_counts_by_kind": kind_counts,
+        "documents": doc_entries, "repealed_documents_count": 0, "repealed_total_versions": 0,
+        "repealed_total_renames": 0, "repealed_counts_by_kind": {}, "repealed_documents": [],
+        "attachments_summary": act_sum, "active_attachments_summary": act_sum,
+        "repealed_attachments_summary": rep_sum,
+        "archive_attachments_summary": sync_elis._merge_attachment_summaries(act_sum, rep_sum),
+        "scheduled_versions": json.loads(json.dumps(fixture_sched)),
+        "unverified_missing": [], "holds": [],
+    }
+    (repo / "index.json").write_text(json.dumps(idx, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    sync_elis.run_git(git_bin, ["add", "."], cwd=repo)
+    sync_elis._commit_with_date(git_bin, repo, "init", "2026-12-19")
+    orig_head = sync_elis.run_git(git_bin, ["rev-parse", "HEAD"], cwd=repo).stdout.strip()
+    orig_idx_bytes = (repo / "index.json").read_bytes()
+
+    active_all = [
+        {"id": d["id"], "listed_version": d["version"], "kind": d["official_kind"], "name": d["name"], "department": "복지과"}
+        for d in doc_entries
+    ]
+    bare_sched = [
+        {
+            "id": s["id"], "version": s["version"], "name": s["name"], "kind": s["kind"],
+            "amendment_date": s["amendment_date"], "change": s["change"], "source_url": s["source_url"],
+        }
+        for s in fixture_sched
+    ]
+
+    # (a) 2026-12-27: all future -> no HOLD, no block, no commit
+    p_pre = sync_elis.plan_sync_changes(idx, active_all, "2026-12-27", None, scheduled_rows=bare_sched)
+    r_pre = sync_elis.apply_sync_commits(repo, idx, p_pre, git_bin=git_bin)
+    assert p_pre["holds"] == [] and p_pre["apply_blocked"] is False
+    assert r_pre["committed"] is False and r_pre["state_changed"] is False
+
+    # (b) 2027-01-01 both unconfirmed -> 2 due-unconfirmed HOLDs, fail-closed, evidence preserved
+    p_due2 = sync_elis.plan_sync_changes(idx, active_all, "2027-01-01", None, scheduled_rows=bare_sched)
+    due_ids_2 = {h["id"] for h in p_due2["holds"] if h["reason"] == "scheduled_effective_due_unconfirmed"}
+    assert due_ids_2 == {"41130104201054", "41130104201055"}
+    assert p_due2["apply_blocked"] is True
+    r_due2 = sync_elis.apply_sync_commits(repo, idx, p_due2, git_bin=git_bin)
+    assert r_due2["committed"] is False and r_due2["apply_blocked"] is True
+    assert sync_elis.run_git(git_bin, ["rev-parse", "HEAD"], cwd=repo).stdout.strip() == orig_head
+    assert (repo / "index.json").read_bytes() == orig_idx_bytes
+    for orig_s, after_s in zip(fixture_sched, p_due2["scheduled_versions"]):
+        for k in sync_elis.SCHEDULED_VERIFIED_REQUIRED_KEYS:
+            assert after_s[k] == orig_s[k]
+
+    # (c) 2027-04-26 all 3 unconfirmed -> 3 HOLDs, fail-closed
+    p_due3 = sync_elis.plan_sync_changes(idx, active_all, "2027-04-26", None, scheduled_rows=bare_sched)
+    due_ids_3 = {h["id"] for h in p_due3["holds"] if h["reason"] == "scheduled_effective_due_unconfirmed"}
+    assert due_ids_3 == {"41130104201054", "41130104201055", "41130104204012"}
+    assert p_due3["apply_blocked"] is True
+
+    # (d) 2027-01-01 ONLY 1054-005 confirmed repealed, 1055-005 still scheduled -> fail-closed in apply
+    rep_1054_raw = _elis_html(
+        specs[0][2], "[시행 2027.01.01] ( 폐지) 2026.10.26 조례 제4432호",
+        "<div id='BUC0001'><strong>부칙 &lt;폐지 2026.10.26. 조례 제4432호&gt;</strong><br/>이 조례는 폐지한다.</div>",
+    )
+    rep_1055_raw = _elis_html(
+        specs[1][2], "[시행 2027.01.01] ( 폐지) 2026.10.26 규칙 제2095호",
+        "<div id='BUC0001'><strong>부칙 &lt;폐지 2026.10.26. 규칙 제2095호&gt;</strong><br/>이 규칙은 폐지한다.</div>",
+    )
+    class RepHttp:
+        def __init__(self, *a, **kw):
+            pass
+        def get(self, url):
+            return rep_1054_raw if "41130104201054" in url else rep_1055_raw
+
+    rep_map_1 = {"41130104201054": {"id": "41130104201054", "listed_version": "005", "listed_label": "폐", "kind": "조례", "name": specs[0][2], "department": "복지과"}}
+    p_one = sync_elis.plan_sync_changes(
+        idx, [r for r in active_all if r["id"] != "41130104201054"], "2027-01-01", RepHttp(),
+        scheduled_rows=bare_sched[1:], repealed_map=rep_map_1,
+    )
+    assert len(p_one["confirmed_repeals"]) == 1
+    assert p_one["apply_blocked"] is True
+    assert any(h["reason"] == "scheduled_effective_due_unconfirmed" and h["id"] == "41130104201055" for h in p_one["holds"])
+    r_one = sync_elis.apply_sync_commits(repo, idx, p_one, git_bin=git_bin)
+    assert r_one["committed"] is False and r_one["apply_blocked"] is True
+    assert sync_elis.run_git(git_bin, ["rev-parse", "HEAD"], cwd=repo).stdout.strip() == orig_head
+    assert sync_elis.run_git(git_bin, ["status", "--porcelain"], cwd=repo).stdout.strip() == ""
+
+    # (e) main() non-dry-run with apply_blocked writes state-file ledger and exits 2
+    state_file = tmp_path / "blocked_state.json"
+    summary_file = tmp_path / "blocked_summary.md"
+    with patch.object(sync_elis, "HttpClient", RepHttp), \
+         patch.object(sync_elis, "fetch_elis_inventory", return_value=(active_all, bare_sched)):
+        sys.argv = [
+            "sync_elis.py", "--repo-dir", str(repo), "--as-of", "2027-01-01",
+            "--state-file", str(state_file), "--summary-file", str(summary_file),
+        ]
+        rc = sync_elis.main()
+    assert rc == 2
+    st_json = json.loads(state_file.read_text(encoding="utf-8"))
+    assert st_json["apply_blocked"] is True and st_json["no_op"] is False
+    assert len(st_json["holds"]) == 2
+    assert "Fail-Closed" in summary_file.read_text(encoding="utf-8")
+    assert sync_elis.run_git(git_bin, ["rev-parse", "HEAD"], cwd=repo).stdout.strip() == orig_head
+
+    # (f) Recovery re-run with BOTH 1054-005 and 1055-005 confirmed repealed succeeds cleanly
+    rep_map_2 = {
+        "41130104201054": {"id": "41130104201054", "listed_version": "005", "listed_label": "폐", "kind": "조례", "name": specs[0][2], "department": "복지과"},
+        "41130104201055": {"id": "41130104201055", "listed_version": "005", "listed_label": "폐", "kind": "규칙", "name": specs[1][2], "department": "복지과"},
+    }
+    p_two = sync_elis.plan_sync_changes(
+        idx, [r for r in active_all if r["id"] == "41130104204012"], "2027-01-01", RepHttp(),
+        scheduled_rows=bare_sched[2:], repealed_map=rep_map_2,
+    )
+    assert p_two["holds"] == [] and p_two["apply_blocked"] is False
+    r_two = sync_elis.apply_sync_commits(repo, idx, p_two, git_bin=git_bin)
+    assert r_two["committed"] is True and r_two["removals_count"] == 2 and r_two["scheduled_count"] == 1
+    assert verify_archive.verify_archive(repo)["ok"] is True

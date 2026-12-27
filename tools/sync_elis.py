@@ -1903,6 +1903,23 @@ def reconcile_scheduled_versions(
             preserved.setdefault("legal_effect_confirmed", False)
         reconciled[key] = preserved
 
+    # G-02: Any unpromoted scheduled record whose scheduled_effective <= as_of
+    # must preserve all original evidence verbatim and emit an explicit HOLD.
+    if _is_valid_iso(as_of):
+        for key, rec in sorted(reconciled.items(), key=lambda kv: (kv[0][0], int(kv[0][1]))):
+            sched_eff = rec.get("scheduled_effective")
+            if _is_valid_iso(sched_eff) and sched_eff <= as_of:
+                holds.append({
+                    "id": str(rec["id"]),
+                    "version": str(rec["version"]),
+                    "name": rec.get("name", ""),
+                    "reason": "scheduled_effective_due_unconfirmed",
+                    "scheduled_effective": sched_eff,
+                    "as_of": as_of,
+                    "raw_sha256": rec.get("raw_sha256"),
+                    "observed_at": rec.get("observed_at"),
+                })
+
     ordered = sorted(reconciled.values(), key=lambda x: (str(x["id"]), int(x["version"])))
     return ordered, holds
 
@@ -2325,6 +2342,14 @@ def plan_sync_changes(
     )
     holds.extend(sched_holds)
 
+    due_holds = [h for h in holds if h.get("reason") == "scheduled_effective_due_unconfirmed"]
+    apply_blocked = bool(due_holds)
+    apply_block_reason = (
+        "scheduled_effective_due_unconfirmed_blocks_as_of_advance"
+        if apply_blocked
+        else None
+    )
+
     return {
         "as_of": as_of,
         "unchanged": unchanged,
@@ -2337,6 +2362,8 @@ def plan_sync_changes(
         "zip_metadata_only": zip_metadata_only,
         "scheduled_versions": reconciled_scheduled,
         "verify_hashes": verify_hashes,
+        "apply_blocked": apply_blocked,
+        "apply_block_reason": apply_block_reason,
     }
 
 
@@ -2465,6 +2492,15 @@ def apply_sync_commits(
     }
     state_changed = _canonical_state(candidate_state_obj) != _canonical_state(index_data)
     has_content_changes = bool(new_versions or corrections or confirmed_repeals)
+    apply_blocked = bool(
+        plan.get("apply_blocked")
+        or any(h.get("reason") == "scheduled_effective_due_unconfirmed" for h in holds)
+    )
+    apply_block_reason = plan.get("apply_block_reason") or (
+        "scheduled_effective_due_unconfirmed_blocks_as_of_advance"
+        if apply_blocked
+        else None
+    )
 
     result = {
         "as_of": as_of,
@@ -2480,6 +2516,8 @@ def apply_sync_commits(
         "renames_count": 0,
         "scheduled_count": len(scheduled_versions),
         "state_changed": state_changed,
+        "apply_blocked": apply_blocked,
+        "apply_block_reason": apply_block_reason,
         "committed": False,
         "new_versions": [
             {
@@ -2516,7 +2554,7 @@ def apply_sync_commits(
         "holds": list(holds),
         "zip_metadata_only": plan.get("zip_metadata_only", []),
     }
-    if dry_run or (not has_content_changes and not state_changed):
+    if dry_run or apply_blocked or (not has_content_changes and not state_changed):
         return result
 
     git_bin = git_bin or resolve_git_bin()
@@ -3101,6 +3139,10 @@ def format_markdown_summary(result: dict) -> str:
         f"| 시행 예정(`예`) 추적 | {result.get('scheduled_count', 0)}건 |",
         f"| 커밋 반영 여부 | {'예' if result['committed'] else '아니오'} |",
     ]
+    if result.get("apply_blocked"):
+        lines.append(
+            f"| 적용 차단 (Fail-Closed) | 예 ({result.get('apply_block_reason')}) |"
+        )
     if result.get("holds"):
         lines.extend(["", "### 보류(HOLD)"])
         for h in result["holds"][:30]:
@@ -3159,9 +3201,11 @@ def main() -> int:
             args.state_file.write_text(
                 json.dumps(
                     {
-                        "observed_at": result["observed_at"],
+                        "observed_as_of": result["observed_at"],
                         "as_of": as_of,
-                        "no_op": not result["committed"] and result["holds_count"] == 0,
+                        "no_op": (not result["committed"]) and (result["holds_count"] == 0) and (not result.get("apply_blocked")),
+                        "apply_blocked": bool(result.get("apply_blocked")),
+                        "apply_block_reason": result.get("apply_block_reason"),
                         "scheduled_versions": plan["scheduled_versions"],
                         "unverified_missing": plan["unverified_missing"],
                         "holds": plan["holds"],
@@ -3175,6 +3219,8 @@ def main() -> int:
         summary_md = format_markdown_summary(result)
         _write_summary(summary_md, args.summary_file)
         print(json.dumps(result, ensure_ascii=False, indent=2))
+        if not args.dry_run and result.get("apply_blocked"):
+            return 2
         return 0
     except (ValueError, RuntimeError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
