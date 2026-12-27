@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-contained incremental ELIS syncer for 경기도 성남시 자치법규."""
+"""Self-contained incremental ELIS syncer for 경기도 성남시 자치법규 (v2 hardened)."""
 from __future__ import annotations
 
 import argparse
@@ -34,10 +34,17 @@ ATT_ZIP_URL = ELIS + "/allalr/attZipDown"
 ATT_ONE_URL = ELIS + "/allalr/attListDown"
 ATT_CALL_RE = re.compile(r"fnAttListDown\('(\d+)',\s*'(\d+)',\s*'(\d+)'\)")
 OPERATIVE_SECTION_RE = re.compile(r"^#{2,3}\s+(?:제\s*\d+\s*조|전문\b)")
+PARTIAL_COMMENCEMENT_RE = re.compile(
+    r"일부\s*시행|부분\s*시행|각\s*호의\s*구분에\s*따른\s*날부터\s*시행|시행일을\s*달리"
+)
+REPEAL_EVIDENCE_RE = re.compile(
+    r"부칙\s*[<〈\[(][^>〉\])]*폐지|폐지한다|타법폐지|일괄폐지|유효기간"
+)
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
-USER_AGENT = "SNLaw-Sync/1.0 (official document archive)"
+USER_AGENT = "SNLaw-Sync/2.0 (official document archive)"
 MIN_ACTIVE_ROWS_GUARD = 800
+SCHEMA_VERSION = "1.0.0"
 
 ALL_KINDS = ("조례", "규칙", "의회규칙", "훈령", "예규")
 REGION_PREFIX = Path("경기도") / "성남시"
@@ -99,8 +106,22 @@ def parse_iso(text: str) -> str:
     return date(*map(int, parts)).isoformat()
 
 
+def _is_valid_iso(text: str | None) -> bool:
+    if not text or not ISO_DATE_RE.match(text):
+        return False
+    try:
+        date.fromisoformat(text)
+        return True
+    except ValueError:
+        return False
+
+
 def today_kst() -> str:
     return datetime.now(ZoneInfo("Asia/Seoul")).date().isoformat()
+
+
+def now_kst_iso() -> str:
+    return datetime.now(ZoneInfo("Asia/Seoul")).isoformat(timespec="seconds")
 
 
 def body_url(doc_id: str, version: str) -> str:
@@ -166,9 +187,7 @@ def run_git(
         check=False,
     )
     if proc.returncode != 0:
-        raise RuntimeError(
-            f"git {' '.join(args)} failed: {proc.stderr.strip()}"
-        )
+        raise RuntimeError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
     return proc
 
 
@@ -203,7 +222,7 @@ def extract_details(raw: bytes, doc_id: str) -> tuple[str, dict, object, dict]:
     for a in page.select('a[onclick*="lawPopupNw"]'):
         m = POPUP_RE.search(a.get("onclick", ""))
         if m and m.group(1) == doc_id:
-            history[m.group(2)] = read_version_meta(a.get_text(" ", strip=True))
+            history[m.group(2)] = read_version_meta(a.get("title") or a.get_text(" ", strip=True))
     return (
         title.get_text(strip=True),
         read_version_meta(info.get_text(" ", strip=True)),
@@ -213,9 +232,11 @@ def extract_details(raw: bytes, doc_id: str) -> tuple[str, dict, object, dict]:
 
 
 def eligible_version(current: dict, as_of: str) -> str:
-    if current["effective"] and current["promulgated"]:
+    if current.get("effective") and current.get("promulgated"):
+        if not (_is_valid_iso(current["effective"]) and _is_valid_iso(current["promulgated"])):
+            return "version_unknown"
         if current["effective"] <= as_of and current["promulgated"] <= as_of:
-            return "repealed" if current["repealed"] else "active"
+            return "repealed" if current.get("repealed") else "active"
         return "future"
     return "version_unknown"
 
@@ -225,15 +246,15 @@ def earlier_version(history: dict, version: str, as_of: str) -> str | None:
     for number, meta in history.items():
         if int(number) >= int(version):
             continue
-        if meta["promulgated"] and meta["promulgated"] > as_of:
+        if meta.get("promulgated") and meta["promulgated"] > as_of:
             continue
-        if meta["effective"] and meta["effective"] > as_of:
+        if meta.get("effective") and meta["effective"] > as_of:
             continue
         options.append((int(number), number, meta))
     if not options:
         return None
     _, number, meta = max(options)
-    return number if eligible_version(meta, as_of) in {"active", "repealed"} else None
+    return number if eligible_version(meta, as_of) == "active" else None
 
 
 def dom_text(node) -> str:
@@ -448,6 +469,7 @@ def parse_elis_document(
         "attachments": attachments,
         "sections": sections,
         "has_chapters": has_chapters,
+        "version_text": version_text,
     }
 
 
@@ -529,6 +551,42 @@ def _ordered_kind_counts(counts: Counter) -> dict[str, int]:
     return ordered
 
 
+def compute_attachment_manifest(files: list[dict]) -> str:
+    """Deterministic SHA-256 over sorted (filename, size, sha256) tuples."""
+    canonical = sorted(
+        [
+            [str(f["filename"]), int(f["size"]), str(f["sha256"])]
+            for f in files
+        ]
+    )
+    payload = json.dumps(canonical, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return digest(payload)
+
+
+def inspect_zip_manifest(zip_bytes: bytes) -> tuple[str, list[tuple[str, int, str]]]:
+    """Decode ZIP entries and return (manifest_sha256, sorted entry tuples)."""
+    entries: list[tuple[str, int, str]] = []
+    used_names: dict[str, int] = {}
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            raw_bytes = zf.read(info.filename)
+            dec = _decode_zip_filename(info)
+            cnt = used_names.get(dec, 0)
+            used_names[dec] = cnt + 1
+            p = Path(dec)
+            fname = dec if cnt == 0 else f"{p.stem}_{cnt + 1}{p.suffix}"
+            entries.append((fname, len(raw_bytes), digest(raw_bytes)))
+    entries.sort()
+    payload = json.dumps(
+        [[n, sz, sh] for n, sz, sh in entries],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return digest(payload), entries
+
+
 def render_history_readme(
     *,
     as_of: str,
@@ -542,6 +600,7 @@ def render_history_readme(
     repealed_total_versions: int = 0,
     repealed_counts_by_kind: dict[str, int] | None = None,
     attachments_summary: dict | None = None,
+    archive_attachments_summary: dict | None = None,
 ) -> str:
     rep_counts = repealed_counts_by_kind or {}
     rows = []
@@ -552,9 +611,10 @@ def render_history_readme(
             f"| {rep_counts.get(kind, 0)}건 |"
         )
     table = "\n".join(rows)
-    att_docs = (attachments_summary or {}).get("docs_with_attachments", 0)
-    att_files = (attachments_summary or {}).get("total_files", 0)
-    att_mb = ((attachments_summary or {}).get("total_bytes", 0)) / (1024 * 1024)
+    att_sum = archive_attachments_summary or attachments_summary or {}
+    att_docs = att_sum.get("docs_with_attachments", 0)
+    att_files = att_sum.get("total_files", 0)
+    att_mb = att_sum.get("total_bytes", 0) / (1024 * 1024)
     return f"""# {institution} 자치법규 ({as_of} 기준 전체 연혁·폐지·별표)
 
 `legalize-kr/ordinance-kr` 호환 경로 규칙으로 정리한 {institution} 자치법규 저장소입니다.
@@ -582,19 +642,19 @@ def render_history_readme(
 ```
 
 - `자치법규종류`: `조례`, `규칙`, `의회규칙`, `훈령`, `예규` (ELIS 본문 헤더 기준 분류)
-- 폐지 자치법규는 ELIS 폐지 목록 및 본문 부칙 확인 후에만 `폐지/` 하위로 이동하며, 커밋 메시지 prefix(`폐지/{{종류}}: ...`)로 구분합니다. 미확인 목록 누락은 자동 폐지 처리하지 않고 경고로 보류합니다.
-- 제명 개정이나 분류 변경 시 이전 경로(`본문.md` 및 `별표/`) 삭제와 새 경로 추가를 동일 커밋에 기록해 `git log --follow` 및 `git diff -M`으로 연혁을 추적할 수 있습니다.
+- 폐지 자치법규는 ELIS 폐지 목록 및 본문 부칙·시행일 검증 통과 후에만 `폐지/` 하위로 이동하며, 충돌·미래·누락은 `HOLD`로 보류합니다.
+- 제명 개정·분류 변경·폐지 시 이전 경로(`본문.md` 및 `별표/`)를 새 경로로 이동하고 모든 인덱스 경로·해시·출력을 갱신합니다.
 - 과거 연혁(1980~2000년대 구판) 일부는 ELIS 원천 헤더에 `[시행 ...]`이 미기재되어 `시행일자: null`로 보존합니다.
 
 ## 릴리스 태그 안내
 
 - `as-of-2026-12-19`: 현행 950건 및 과거 연혁 3,693판본 초기 스냅샷 (폐지·별표 추가 이전)
-- `as-of-2026-12-19-full`: 현행 950건 + 폐지 275건 + 별표·서식 2,230파일(원본·추출본) + 안전성 패치 반영 스냅샷
+- `as-of-2026-12-19-full`: 현행 950건 + 폐지 275건 + 별표·서식 2,230파일(원본·추출본) 스냅샷
 
 ## 자동 동기화 및 PR 검증 (GitHub Actions)
 
-- **일일 ELIS 동기화** (`.github/workflows/sync-elis.yml`): 매일 KST 09:00(UTC 00:00) 및 수동 실행(`workflow_dispatch`)으로 `tools/sync_elis.py`를 실행합니다. 매주 월요일에는 `--verify-hashes`로 동일 `histNo` 원문·첨부 변경까지 정밀 검사합니다.
-- **PR 검증 CI** (`.github/workflows/pr-check.yml`): `main` 대상 PR에서 `tools/check_pr.py`가 Frontmatter·경로·제목 정합성, 중복 조문, 항·호 순서, 범위 인용 중 삭제 조문, 내부·교차 인용(폐지·미존재 자치법규 포함)을 검사합니다.
+- **일일 ELIS 동기화** (`.github/workflows/sync-elis.yml`): `main` 직접 push 없이 격리 스테이징 브랜치(`sync/elis-*`)에서 실행하고 `pytest` · `verify_archive.py` · `check_pr.py` 통과 시 PR을 생성합니다. 매주 월요일에는 `--verify-hashes`로 동일 `histNo` 원문·첨부 manifest 변경까지 검사합니다.
+- **PR 검증 CI** (`.github/workflows/pr-check.yml`): `main` 대상 PR에서 `tools/test_tools.py`, `tools/verify_archive.py`, `tools/check_pr.py`를 실행합니다.
 
 ## 활용 예시
 
@@ -602,20 +662,17 @@ def render_history_readme(
 # 로컬 증분 동기화 미리보기
 python tools/sync_elis.py --dry-run
 
+# 전체 아카이브 무결성 전수 검사
+python tools/verify_archive.py --repo-dir .
+
 # 동일 판본 원문 정정·첨부 교체 정밀 검사
-python tools/sync_elis.py --dry-run --verify-hashes
-
-# 특정 자치법규의 제명 변경 포함 전체 연혁 추적
-git log --follow --oneline -- "경기도/성남시/조례/성남시 의정동우회 설치 및 육성 조례/본문.md"
-
-# 폐지 자치법규 커밋만 조회
-git log --grep="^폐지/" -n 20 --oneline
+python tools/sync_elis.py --dry-run --verify-hashes --limit 10
 ```
 
 ## 출처 및 참고
 
 - 원천 데이터: 행정안전부 자치법규정보시스템(ELIS) 공개 본문·연혁·폐지 목록·별표 첨부 (`https://www.elis.go.kr`)
-- 장기 참조 시에는 커밋 해시 대신 `(elis_alr_no, elis_hist_no, 원문_sha256)` 조합과 태그(`as-of-2026-12-19-full`)를 사용하세요.
+- 장기 참조 시에는 움직이는 `main` 대신 고정 commit SHA 또는 태그와 `(elis_alr_no, elis_hist_no, raw_sha256)` 조합을 사용하세요.
 """
 
 
@@ -625,7 +682,7 @@ class HttpClient:
         self.timeout = timeout
         self._next_time = 0.0
 
-    def get(self, url: str) -> bytes:
+    def get_with_headers(self, url: str) -> tuple[bytes, dict[str, str]]:
         for attempt in range(3):
             delay = self._next_time - time.monotonic()
             if delay > 0:
@@ -634,22 +691,25 @@ class HttpClient:
             try:
                 req = Request(url, headers={"User-Agent": USER_AGENT})
                 with urlopen(req, timeout=self.timeout) as resp:
-                    return resp.read()
+                    headers = {k.lower(): v for k, v in resp.headers.items()}
+                    return resp.read(), headers
             except HTTPError as err:
                 retry = err.code in {408, 429, 500, 502, 503, 504}
                 if not retry or attempt == 2:
                     raise RuntimeError(f"HTTP {err.code} for {url}") from None
                 backoff = err.headers.get("Retry-After", "")
                 if backoff.isdecimal() and int(backoff) > 30:
-                    raise RuntimeError(
-                        f"HTTP {err.code}, Retry-After {backoff}s"
-                    ) from None
+                    raise RuntimeError(f"HTTP {err.code}, Retry-After {backoff}s") from None
                 time.sleep(max(2**attempt, int(backoff) if backoff.isdecimal() else 0))
             except (URLError, TimeoutError, HTTPException):
                 if attempt == 2:
                     raise RuntimeError(f"network request failed for {url}") from None
                 time.sleep(2**attempt)
         raise RuntimeError(f"retries exhausted for {url}")
+
+    def get(self, url: str) -> bytes:
+        data, _ = self.get_with_headers(url)
+        return data
 
 
 def _parse_popup_rows(raw: bytes) -> list[dict]:
@@ -760,14 +820,13 @@ def fetch_elis_inventory(http: HttpClient) -> tuple[list[dict], list[dict]]:
                 "kind": row["kind"],
                 "amendment_date": row.get("amendment_date"),
                 "change": row.get("change", ""),
+                "source_url": body_url(doc_id, str(row["listed_version"])),
             }
             continue
         if label != "현":
             continue
         existing = chosen_active.get(doc_id)
-        if existing is None or int(row["listed_version"]) > int(
-            existing["listed_version"]
-        ):
+        if existing is None or int(row["listed_version"]) > int(existing["listed_version"]):
             chosen_active[doc_id] = row
 
     active_rows = sorted(
@@ -784,7 +843,6 @@ def fetch_elis_inventory(http: HttpClient) -> tuple[list[dict], list[dict]]:
 
 
 def fetch_elis_repealed_map(http: HttpClient) -> dict[str, dict]:
-    """Fetch confirmed repealed ordinances ('폐'/'한') from ELIS."""
     def fetch_page(page_number: int) -> tuple[int, int, list[dict]]:
         url = REPEALED_LIST_URL + "?" + urlencode(
             {
@@ -852,7 +910,7 @@ def fetch_elis_repealed_map(http: HttpClient) -> dict[str, dict]:
 
 
 # ---------------------------------------------------------------------------
-# Attachment Download & Magic-Byte-Aware Extraction
+# Attachment Detection, Manifest & Mixed HWPX Extraction (C-02, C-03)
 # ---------------------------------------------------------------------------
 
 def _decode_zip_filename(info: zipfile.ZipInfo) -> str:
@@ -867,6 +925,68 @@ def _decode_zip_filename(info: zipfile.ZipInfo) -> str:
             except (UnicodeEncodeError, UnicodeDecodeError):
                 decoded = info.filename
     return sanitize_segment(Path(decoded.replace("\\", "/")).name)
+
+
+def _filename_from_cd(cd: str, fallback: str) -> str:
+    m_ext = re.search(r"filename\*\s*=\s*UTF-8''([^;]+)", cd, re.I)
+    if m_ext:
+        return sanitize_segment(Path(unquote(m_ext.group(1)).replace("\\", "/")).name)
+    m = re.search(r'filename\s*=\s*"?([^";]+)"?', cd, re.I)
+    if not m:
+        return sanitize_segment(fallback)
+    raw_fn = unquote(m.group(1))
+    for src, dst in (("latin1", "utf-8"), ("latin1", "cp949")):
+        try:
+            return sanitize_segment(Path(raw_fn.encode(src).decode(dst).replace("\\", "/")).name)
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            continue
+    return sanitize_segment(Path(raw_fn.replace("\\", "/")).name)
+
+
+def detect_attachment_format(filename: str, data: bytes) -> str:
+    """Detect true format from magic bytes and container structure before extension."""
+    ext = Path(filename).suffix.lower()
+    if data[:8] == b"\x89PNG\r\n\x1a\n" or data[:3] == b"\xff\xd8\xff" or data[:4] in {b"GIF8", b"II*\x00", b"MM\x00*"} or data[:2] == b"BM":
+        return "image"
+    if data[:17] == b"HWP Document File":
+        return "hwp3_legacy"
+    if data[:5] == b"%PDF-":
+        return "pdf"
+    if data[:4] == b"PK\x03\x04" and zipfile.is_zipfile(io.BytesIO(data)):
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                names = set(zf.namelist())
+                if any(re.match(r"Contents/section\d+\.xml$", n) for n in names):
+                    return "hwpx"
+                if "mimetype" in names and zf.read("mimetype").strip() == b"application/hwp+zip":
+                    return "hwpx"
+                if "word/document.xml" in names:
+                    return "docx"
+                if "xl/workbook.xml" in names:
+                    return "xlsx"
+                return "zip_archive"
+        except zipfile.BadZipFile:
+            return "unknown_binary"
+    if data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        if ext == ".hwp":
+            return "hwp5"
+        if ext in {".doc", ".rtf"}:
+            return "doc_ole"
+        return "ole_unknown"
+    if ext == ".txt":
+        return "txt"
+    if ext in IMAGE_EXTS:
+        return "image"
+    if ext in {".doc", ".docx", ".rtf"}:
+        return "doc_textutil"
+    if b"\x00" not in data[:1024] and data:
+        for enc in ("utf-8-sig", "cp949", "euc-kr"):
+            try:
+                data.decode(enc)
+                return "txt"
+            except UnicodeDecodeError:
+                continue
+    return "unknown_binary"
 
 
 def _cell_text_xhtml(cell: Tag) -> str:
@@ -929,69 +1049,130 @@ def _xhtml_to_markdown(xhtml_text: str) -> str:
     return "\n\n".join(blocks).strip()
 
 
-def _hwpx_to_markdown(data: bytes) -> str:
+def _local_tag(el: ET.Element) -> str:
+    return el.tag.split("}")[-1]
+
+
+def _hwpx_tbl_to_md(tbl_el: ET.Element, lossy_reasons: set[str]) -> str:
+    rows_out: list[list[str]] = []
+    for tr in tbl_el:
+        if _local_tag(tr) != "tr":
+            continue
+        row: list[str] = []
+        for tc in tr:
+            if _local_tag(tc) != "tc":
+                continue
+            for sub in tc.iter():
+                st = _local_tag(sub)
+                if st == "cellSpan":
+                    cs = sub.attrib.get("colSpan", "1")
+                    rs = sub.attrib.get("rowSpan", "1")
+                    if cs != "1" or rs != "1":
+                        lossy_reasons.add("merged_cells")
+                elif st in {"pic", "equation", "ole", "drawingObject"}:
+                    lossy_reasons.add("non_text_objects")
+                elif st in {"footNote", "endNote"}:
+                    lossy_reasons.add("footnotes_flattened")
+            paras = [
+                " ".join("".join(t.text or "" for t in p.iter() if _local_tag(t) == "t").split())
+                for p in tc.iter()
+                if _local_tag(p) == "p"
+            ]
+            row.append("<br>".join(x for x in paras if x).replace("|", "\\|"))
+        if row:
+            rows_out.append(row)
+    if not rows_out:
+        return ""
+    w = max(len(r) for r in rows_out)
+    norm = [r + [""] * (w - len(r)) for r in rows_out]
+    return "\n".join(
+        [
+            "| " + " | ".join(norm[0]) + " |",
+            "| " + " | ".join(["---"] * w) + " |",
+            *["| " + " | ".join(r) + " |" for r in norm[1:]],
+        ]
+    )
+
+
+def _hwpx_to_markdown(data: bytes) -> tuple[str, list[str]]:
+    """Order-preserving HWPX extractor handling mixed text + table paragraphs."""
     blocks: list[str] = []
+    lossy_reasons: set[str] = set()
+
+    def walk_inline(el: ET.Element, text_buf: list[str]) -> None:
+        tag = _local_tag(el)
+        if tag == "t":
+            if el.text:
+                text_buf.append(el.text)
+            return
+        if tag == "tbl":
+            pending = " ".join("".join(text_buf).split())
+            text_buf.clear()
+            if pending:
+                blocks.append(pending)
+            md_tbl = _hwpx_tbl_to_md(el, lossy_reasons)
+            if md_tbl:
+                blocks.append(md_tbl)
+            return
+        if tag in {"pic", "equation", "ole", "drawingObject"}:
+            lossy_reasons.add("non_text_objects")
+            return
+        if tag in {"footNote", "endNote"}:
+            lossy_reasons.add("footnotes_flattened")
+            note_text = " ".join("".join(t.text or "" for t in el.iter() if _local_tag(t) == "t").split())
+            if note_text:
+                text_buf.append(f" [주: {note_text}] ")
+            return
+        for child in el:
+            walk_inline(child, text_buf)
+
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         sections = sorted(n for n in zf.namelist() if re.match(r"Contents/section\d+\.xml$", n))
         for sec in sections:
             root = ET.fromstring(zf.read(sec))
-            for top_p in root:
-                if top_p.tag.split("}")[-1] != "p":
-                    continue
-                if any(el.tag.split("}")[-1] == "tbl" for el in top_p.iter()):
-                    for el in top_p.iter():
-                        if el.tag.split("}")[-1] != "tbl":
-                            continue
-                        rows_out = []
-                        for tr in el:
-                            if tr.tag.split("}")[-1] != "tr":
-                                continue
-                            row = []
-                            for tc in tr:
-                                if tc.tag.split("}")[-1] != "tc":
-                                    continue
-                                paras = [
-                                    " ".join("".join(t.text or "" for t in p.iter() if t.tag.split("}")[-1] == "t").split())
-                                    for p in tc.iter()
-                                    if p.tag.split("}")[-1] == "p"
-                                ]
-                                row.append("<br>".join(x for x in paras if x).replace("|", "\\|"))
-                            if row:
-                                rows_out.append(row)
-                        if rows_out:
-                            w = max(len(r) for r in rows_out)
-                            norm = [r + [""] * (w - len(r)) for r in rows_out]
-                            blocks.append("\n".join([
-                                "| " + " | ".join(norm[0]) + " |",
-                                "| " + " | ".join(["---"] * w) + " |",
-                                *["| " + " | ".join(r) + " |" for r in norm[1:]],
-                            ]))
-                else:
-                    txt = " ".join("".join(t.text or "" for t in top_p.iter() if t.tag.split("}")[-1] == "t").split())
-                    if txt:
-                        blocks.append(txt)
-    return "\n\n".join(blocks).strip()
+            for top_el in root:
+                if _local_tag(top_el) == "p":
+                    buf: list[str] = []
+                    walk_inline(top_el, buf)
+                    tail = " ".join("".join(buf).split())
+                    if tail:
+                        blocks.append(tail)
+                elif _local_tag(top_el) == "tbl":
+                    md_tbl = _hwpx_tbl_to_md(top_el, lossy_reasons)
+                    if md_tbl:
+                        blocks.append(md_tbl)
+    return "\n\n".join(blocks).strip(), sorted(lossy_reasons)
 
 
 def extract_attachment_markdown(filename: str, data: bytes) -> tuple[str, str, str]:
-    ext = Path(filename).suffix.lower()
+    """Signature-first extractor returning (extractor, status, markdown_body)."""
     if len(data) > MAX_ATTACHMENT_BYTES:
         return "oversized", "skipped", f"> 파일 크기({len(data):,} bytes)가 50MB 제한을 초과했습니다."
-    if ext in IMAGE_EXTS:
+    fmt = detect_attachment_format(filename, data)
+    if fmt == "image":
         return "image", "binary_only", f"> 이미지 첨부파일입니다. 원본 파일(`{filename}`)을 참조하세요."
-    if data[:4] == b"PK\x03\x04" and ext in {".hwp", ".hwpx"}:
+    if fmt == "hwpx":
         try:
-            text = _hwpx_to_markdown(data)
-            return "hwpx", ("ok" if text else "empty"), text
+            text, lossy = _hwpx_to_markdown(data)
+            if not text:
+                return "hwpx", "empty", ""
+            if lossy:
+                note = f"> 부분 추출({', '.join(lossy)}). 원본 파일(`{filename}`)과 대조하세요."
+                return "hwpx", "partial", f"{note}\n\n{text}"
+            return "hwpx", "ok", text
         except Exception as exc:
             return "hwpx", "failed", f"> HWPX 추출 실패: {exc}"
-    if data[:17] == b"HWP Document File":
+    if fmt == "hwp3_legacy":
         return (
             "hwp3_legacy",
             "unsupported_legacy_hwp3",
             f"> 구형 HWP 3.0 포맷으로 자동 텍스트 추출이 지원되지 않습니다. 원본 파일(`{filename}`)을 참조하세요.",
         )
-    if ext == ".txt":
+    if fmt == "zip_archive":
+        return "zip_archive", "unsupported_archive", f"> 일반 ZIP 아카이브입니다(HWPX 아님). 원본 파일(`{filename}`)을 참조하세요."
+    if fmt == "xlsx":
+        return "xlsx", "unsupported_spreadsheet", f"> XLSX 스프레드시트입니다. 원본 파일(`{filename}`)을 참조하세요."
+    if fmt == "txt":
         for enc in ("utf-8-sig", "cp949", "euc-kr"):
             try:
                 text = data.decode(enc).replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -1000,7 +1181,7 @@ def extract_attachment_markdown(filename: str, data: bytes) -> tuple[str, str, s
                 continue
         text = data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n").strip()
         return "txt", ("ok" if text else "empty"), text
-    if ext == ".hwp":
+    if fmt == "hwp5":
         hwp5html = shutil.which("hwp5html") or ("/opt/homebrew/bin/hwp5html" if Path("/opt/homebrew/bin/hwp5html").exists() else None)
         hwp5txt = shutil.which("hwp5txt") or ("/opt/homebrew/bin/hwp5txt" if Path("/opt/homebrew/bin/hwp5txt").exists() else None)
         if not hwp5html and not hwp5txt:
@@ -1028,7 +1209,7 @@ def extract_attachment_markdown(filename: str, data: bytes) -> tuple[str, str, s
                 except Exception:
                     pass
         return "hwp", "failed", f"> HWP 텍스트 추출 실패. 원본 파일(`{filename}`)을 참조하세요."
-    if ext == ".pdf":
+    if fmt == "pdf":
         pdftotext = shutil.which("pdftotext") or ("/opt/homebrew/bin/pdftotext" if Path("/opt/homebrew/bin/pdftotext").exists() else None)
         if not pdftotext:
             return "pdf", "extractor_unavailable", f"> PDF 추출기가 없어 원본 파일(`{filename}`)만 보존했습니다."
@@ -1044,9 +1225,10 @@ def extract_attachment_markdown(filename: str, data: bytes) -> tuple[str, str, s
                 except Exception:
                     continue
         return "pdf", "empty_or_scanned", f"> 스캔/이미지 PDF이거나 텍스트 추출에 실패했습니다. 원본 파일(`{filename}`)을 참조하세요."
-    if ext in {".doc", ".docx", ".rtf"}:
+    if fmt in {"docx", "doc_ole", "doc_textutil"}:
         textutil = shutil.which("textutil")
         if textutil:
+            ext = Path(filename).suffix.lower() or (".docx" if fmt == "docx" else ".doc")
             with tempfile.TemporaryDirectory() as td:
                 in_p = Path(td) / f"in{ext}"
                 in_p.write_bytes(data)
@@ -1054,10 +1236,19 @@ def extract_attachment_markdown(filename: str, data: bytes) -> tuple[str, str, s
                 text = (proc.stdout or "").replace("\r\n", "\n").strip()
                 if proc.returncode == 0 and text:
                     return "textutil", "ok", text
-    return "binary", "binary_only", f"> 바이너리 첨부파일입니다. 원본 파일(`{filename}`)을 참조하세요."
+        return fmt, "extractor_unavailable", f"> 문서 추출기가 없어 원본 파일(`{filename}`)만 보존했습니다."
+    if fmt == "ole_unknown":
+        return "ole_unknown", "unsupported_ole", f"> 미지원 OLE 바이너리 포맷입니다. 원본 파일(`{filename}`)을 참조하세요."
+    return "unknown_binary", "hold_unknown_format", f"> 알 수 없는 바이너리 포맷입니다(보류). 원본 파일(`{filename}`)을 참조하세요."
 
 
-def fetch_attachment_zip(http: HttpClient, doc_id: str, ver: str, raw_html: bytes | None = None) -> bytes | None:
+def fetch_attachment_zip(
+    http: HttpClient,
+    doc_id: str,
+    ver: str,
+    raw_html: bytes | None = None,
+) -> bytes | None:
+    """Download attachment ZIP (or reconstruct via attListDown preserving headers)."""
     url = ATT_ZIP_URL + "?" + urlencode({"alrNo": doc_id, "histNo": ver})
     try:
         data = http.get(url)
@@ -1075,12 +1266,17 @@ def fetch_attachment_zip(http: HttpClient, doc_id: str, ver: str, raw_html: byte
             calls.append((m.groups(), " ".join(a.get_text(" ", strip=True).split())))
     if not calls:
         return None
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for (a_id, a_ver, a_sn), label in calls:
-            one_url = ATT_ONE_URL + "?" + urlencode({"alrNo": a_id, "histNo": a_ver, "attlistSn": a_sn})
-            zf.writestr(sanitize_segment(f"{label}.bin"), http.get(one_url))
-    return buf.getvalue()
+    try:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for (a_id, a_ver, a_sn), label in calls:
+                one_url = ATT_ONE_URL + "?" + urlencode({"alrNo": a_id, "histNo": a_ver, "attlistSn": a_sn})
+                raw_one, headers = http.get_with_headers(one_url)
+                fname = _filename_from_cd(headers.get("content-disposition", ""), label)
+                zf.writestr(fname, raw_one)
+        return buf.getvalue()
+    except Exception:
+        return None
 
 
 def _sync_doc_attachments(
@@ -1132,23 +1328,63 @@ def _sync_doc_attachments(
                 f"elis_hist_no: {format_yaml_value(doc['version'])}",
                 "---",
             ])
-            md_path.write_text(f"{fm}\n\n# {Path(fname).stem}\n\n{body_text.strip()}\n", encoding="utf-8")
+            md_bytes = f"{fm}\n\n# {Path(fname).stem}\n\n{body_text.strip()}\n".encode("utf-8")
+            md_path.write_bytes(md_bytes)
             files_meta.append({
                 "filename": fname,
                 "original_path": orig_path.relative_to(repo_dir).as_posix() if len(raw_bytes) <= MAX_ATTACHMENT_BYTES else None,
                 "markdown_path": md_path.relative_to(repo_dir).as_posix(),
+                "markdown_sha256": digest(md_bytes),
                 "size": len(raw_bytes),
                 "sha256": digest(raw_bytes),
+                "detected_format": detect_attachment_format(fname, raw_bytes),
                 "extractor": extractor,
                 "status": status,
+                "source_alr_no": str(doc["id"]),
+                "source_hist_no": str(doc["version"]),
+                "source_raw_sha256": doc["sha256"],
             })
     att_rel = att_dir.relative_to(repo_dir).as_posix()
     run_git(git_bin, ["add", "--", att_rel], cwd=repo_dir)
     return files_meta
 
 
+def _verify_written_attachments(repo_dir: Path, files_meta: list[dict]) -> None:
+    for f in files_meta:
+        op = f.get("original_path")
+        if op:
+            p = repo_dir / op
+            if not p.is_file():
+                raise RuntimeError(f"written original attachment missing: {op}")
+            raw = p.read_bytes()
+            if len(raw) != int(f["size"]) or digest(raw) != f["sha256"]:
+                raise RuntimeError(f"written original attachment hash mismatch: {op}")
+        mp = f.get("markdown_path")
+        if mp:
+            p = repo_dir / mp
+            if not p.is_file():
+                raise RuntimeError(f"written extracted attachment missing: {mp}")
+
+
 def _has_operative_section(sections: list[str]) -> bool:
     return any(OPERATIVE_SECTION_RE.match(s) for s in sections)
+
+
+def _has_partial_commencement(doc: dict) -> bool:
+    vt = doc.get("version_text", "")
+    if PARTIAL_COMMENCEMENT_RE.search(vt):
+        return True
+    for s in doc.get("sections", []):
+        if s.startswith("## 부칙") and PARTIAL_COMMENCEMENT_RE.search(s):
+            return True
+    return False
+
+
+def _has_repeal_evidence(rep_doc: dict, rep_meta: dict) -> bool:
+    if rep_meta.get("repealed"):
+        return True
+    joined = "\n".join(rep_doc.get("sections", []))
+    return bool(REPEAL_EVIDENCE_RE.search(joined))
 
 
 def _fetch_doc_version(http: HttpClient, doc_id: str, version: str) -> tuple[bytes, dict]:
@@ -1157,7 +1393,7 @@ def _fetch_doc_version(http: HttpClient, doc_id: str, version: str) -> tuple[byt
     info = {
         "url": url,
         "sha256": digest(raw),
-        "retrieved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "retrieved_at": now_kst_iso(),
     }
     return raw, info
 
@@ -1166,19 +1402,22 @@ def plan_sync_changes(
     index_data: dict,
     active_rows: list[dict],
     as_of: str,
-    http: HttpClient,
+    http: HttpClient | None,
     *,
     scheduled_rows: list[dict] | None = None,
     verify_hashes: bool = False,
     repealed_map: dict[str, dict] | None = None,
+    limit: int | None = None,
 ) -> dict:
-    """Compare ELIS active rows against index.json; verify repeals before moving."""
+    """Compare ELIS active rows against index.json with strict HOLD safety gates."""
     docs_by_id = {str(d["id"]): d for d in index_data.get("documents", [])}
     active_ids = {str(r["id"]) for r in active_rows}
 
     new_docs: list[dict] = []
     new_versions: list[dict] = []
     corrections: list[dict] = []
+    holds: list[dict] = []
+    zip_metadata_only: list[dict] = []
     unchanged = 0
     already_seen_cache: dict[tuple[str, str], tuple[bytes, dict]] = {}
 
@@ -1188,51 +1427,203 @@ def plan_sync_changes(
             already_seen_cache[key] = _fetch_doc_version(http, doc_id, ver)
         return already_seen_cache[key]
 
-    for row in active_rows:
+    rows_to_check = active_rows[:limit] if (verify_hashes and limit is not None) else active_rows
+
+    for row in rows_to_check:
         doc_id = str(row["id"])
         listed_ver = str(row["listed_version"])
         existing = docs_by_id.get(doc_id)
+
+        # Guard historical as_of against existing future records.
+        if existing is not None and _is_valid_iso(existing.get("effective")) and existing["effective"] > as_of:
+            holds.append({
+                "id": doc_id,
+                "version": existing["version"],
+                "name": existing["name"],
+                "reason": "existing_effective_in_future_for_as_of",
+                "effective": existing["effective"],
+                "as_of": as_of,
+            })
+            continue
 
         if existing is not None and int(listed_ver) <= int(existing["version"]):
             if not verify_hashes:
                 unchanged += 1
                 continue
             cur_ver = str(existing["version"])
-            raw, info = get_version(doc_id, cur_ver)
+            try:
+                raw, info = get_version(doc_id, cur_ver)
+                parsed = parse_elis_document(raw, row, info, cur_ver, as_of, is_current=True)
+            except Exception as exc:
+                holds.append({
+                    "id": doc_id,
+                    "version": cur_ver,
+                    "name": existing["name"],
+                    "reason": "html_fetch_or_parse_failed",
+                    "error": str(exc),
+                })
+                continue
+
             html_changed = info["sha256"] != existing.get("sha256")
+            has_att_section = "## 별표·서식" in render_markdown(parsed)
             zip_bytes: bytes | None = None
             att_changed = False
-            if "## 별표·서식" in render_markdown(
-                parse_elis_document(raw, row, info, cur_ver, as_of, is_current=True)
-            ):
+            att_fetch_state = "no_attachment"
+
+            if has_att_section:
                 zip_bytes = fetch_attachment_zip(http, doc_id, cur_ver, raw)
-                if zip_bytes is not None:
-                    prev_zip_sha = existing.get("attachments_zip_sha256")
-                    if prev_zip_sha and digest(zip_bytes) != prev_zip_sha:
-                        att_changed = True
+                if zip_bytes is None:
+                    holds.append({
+                        "id": doc_id,
+                        "version": cur_ver,
+                        "name": existing["name"],
+                        "reason": "attachment_fetch_failed",
+                    })
+                    continue
+                att_fetch_state = "available"
+                try:
+                    new_manifest_sha, _ = inspect_zip_manifest(zip_bytes)
+                except Exception as exc:
+                    holds.append({
+                        "id": doc_id,
+                        "version": cur_ver,
+                        "name": existing["name"],
+                        "reason": "attachment_zip_invalid",
+                        "error": str(exc),
+                    })
+                    continue
+                prev_manifest_sha = existing.get("attachment_manifest_sha256") or compute_attachment_manifest(
+                    existing.get("attachments", [])
+                )
+                prev_zip_sha = existing.get("attachments_zip_sha256")
+                if new_manifest_sha != prev_manifest_sha:
+                    att_changed = True
+                elif prev_zip_sha and digest(zip_bytes) != prev_zip_sha:
+                    zip_metadata_only.append({
+                        "id": doc_id,
+                        "version": cur_ver,
+                        "name": existing["name"],
+                        "old_zip_sha256": prev_zip_sha,
+                        "new_zip_sha256": digest(zip_bytes),
+                        "manifest_sha256": new_manifest_sha,
+                    })
+            elif existing.get("attachments"):
+                att_changed = True
+
             if not html_changed and not att_changed:
                 unchanged += 1
                 continue
-            parsed = parse_elis_document(raw, row, info, cur_ver, as_of, is_current=True)
             parsed["_raw_html"] = raw
             parsed["_zip_bytes"] = zip_bytes
+            parsed["_attachment_fetch_state"] = att_fetch_state
             parsed["_is_correction"] = True
+            parsed["_revision_kind"] = (
+                "content_correction" if html_changed else "attachment_correction"
+            )
             corrections.append(parsed)
             continue
 
-        raw, info = get_version(doc_id, listed_ver)
-        _title, meta, _body, history = extract_details(raw, doc_id)
+        # New document or newer listed version
+        try:
+            raw, info = get_version(doc_id, listed_ver)
+            _title, meta, _body, history = extract_details(raw, doc_id)
+        except Exception as exc:
+            holds.append({
+                "id": doc_id,
+                "version": listed_ver,
+                "name": row.get("name", ""),
+                "reason": "html_fetch_or_parse_failed",
+                "error": str(exc),
+            })
+            continue
+
+        elig = eligible_version(meta, as_of)
         resolved_ver = listed_ver
-        if eligible_version(meta, as_of) == "future":
+        if elig == "future":
             earlier = earlier_version(history, listed_ver, as_of)
-            if earlier:
+            if not earlier:
+                holds.append({
+                    "id": doc_id,
+                    "version": listed_ver,
+                    "name": row.get("name", ""),
+                    "reason": "future_without_valid_earlier",
+                    "effective": meta.get("effective"),
+                    "promulgated": meta.get("promulgated"),
+                })
+                continue
+            try:
                 raw, info = get_version(doc_id, earlier)
                 _title, meta, _body, history = extract_details(raw, doc_id)
-                resolved_ver = earlier
+            except Exception as exc:
+                holds.append({
+                    "id": doc_id,
+                    "version": earlier,
+                    "name": row.get("name", ""),
+                    "reason": "earlier_fetch_or_parse_failed",
+                    "error": str(exc),
+                })
+                continue
+            if eligible_version(meta, as_of) != "active":
+                holds.append({
+                    "id": doc_id,
+                    "version": earlier,
+                    "name": row.get("name", ""),
+                    "reason": "earlier_version_not_active",
+                    "effective": meta.get("effective"),
+                })
+                continue
+            resolved_ver = earlier
+        elif elig == "version_unknown":
+            holds.append({
+                "id": doc_id,
+                "version": listed_ver,
+                "name": row.get("name", ""),
+                "reason": "missing_effective_or_promulgated",
+                "effective": meta.get("effective"),
+                "promulgated": meta.get("promulgated"),
+            })
+            continue
+        elif elig == "repealed":
+            holds.append({
+                "id": doc_id,
+                "version": listed_ver,
+                "name": row.get("name", ""),
+                "reason": "active_list_conflicts_with_repealed_body",
+            })
+            continue
 
         if existing is not None and int(resolved_ver) <= int(existing["version"]):
             unchanged += 1
             continue
+
+        # Parse resolved version & verify no partial-commencement ambiguity
+        resolved_parsed = parse_elis_document(
+            raw, row, info, resolved_ver, as_of, is_current=True
+        )
+        if _has_partial_commencement(resolved_parsed):
+            holds.append({
+                "id": doc_id,
+                "version": resolved_ver,
+                "name": resolved_parsed["name"],
+                "reason": "partial_commencement_ambiguous",
+            })
+            continue
+
+        # Check attachment availability for resolved version BEFORE committing
+        has_att = "## 별표·서식" in render_markdown(resolved_parsed)
+        zip_bytes_cur: bytes | None = None
+        att_state_cur = "no_attachment"
+        if has_att:
+            zip_bytes_cur = fetch_attachment_zip(http, doc_id, resolved_ver, raw)
+            if zip_bytes_cur is None:
+                holds.append({
+                    "id": doc_id,
+                    "version": resolved_ver,
+                    "name": resolved_parsed["name"],
+                    "reason": "attachment_fetch_failed",
+                })
+                continue
+            att_state_cur = "available"
 
         min_existing = int(existing["version"]) if existing is not None else -1
         existing_vers = {
@@ -1249,30 +1640,30 @@ def plan_sync_changes(
                 to_add.add(str(ver))
 
         for ver in sorted(to_add, key=int):
-            v_raw, v_info = get_version(doc_id, ver)
-            parsed = parse_elis_document(
-                v_raw,
-                row,
-                v_info,
-                ver,
-                as_of,
-                is_current=(ver == resolved_ver),
-            )
-            parsed["_raw_html"] = v_raw
             if ver == resolved_ver:
-                parsed["_zip_bytes"] = (
-                    fetch_attachment_zip(http, doc_id, ver, v_raw)
-                    if "## 별표·서식" in render_markdown(parsed)
-                    else None
-                )
+                parsed = resolved_parsed
+                parsed["_raw_html"] = raw
+                parsed["_zip_bytes"] = zip_bytes_cur
+                parsed["_attachment_fetch_state"] = att_state_cur
             else:
+                v_raw, v_info = get_version(doc_id, ver)
+                parsed = parse_elis_document(
+                    v_raw, row, v_info, ver, as_of, is_current=False
+                )
+                parsed["_raw_html"] = v_raw
                 parsed["_zip_bytes"] = None
+                parsed["_attachment_fetch_state"] = "no_attachment"
+            parsed["_revision_kind"] = "enactment_or_amendment"
             new_versions.append(parsed)
             if existing is None and ver == resolved_ver:
                 new_docs.append(parsed)
 
-    # Verify missing IDs against ELIS repealed list before moving to 폐지/.
-    missing_ids = [doc_id for doc_id in sorted(docs_by_id) if doc_id not in active_ids]
+    # Verify missing IDs against ELIS repealed list AND actual repeal body/dates
+    missing_ids = (
+        []
+        if (verify_hashes and limit is not None)
+        else [doc_id for doc_id in sorted(docs_by_id) if doc_id not in active_ids]
+    )
     confirmed_repeals: list[dict] = []
     unverified_missing: list[dict] = []
     if missing_ids:
@@ -1295,11 +1686,48 @@ def plan_sync_changes(
                     }
                 )
                 continue
+            if rep_row.get("listed_label") not in {"폐", "한"}:
+                holds.append({
+                    "id": doc_id,
+                    "name": existing["name"],
+                    "reason": "repeal_label_not_confirmed",
+                    "listed_label": rep_row.get("listed_label"),
+                })
+                continue
             rep_ver = str(rep_row["listed_version"])
-            rep_raw, rep_info = get_version(doc_id, rep_ver)
-            rep_doc = parse_elis_document(
-                rep_raw, rep_row, rep_info, rep_ver, as_of, is_current=True
-            )
+            try:
+                rep_raw, rep_info = get_version(doc_id, rep_ver)
+                _rt, rep_meta, _rb, _rh = extract_details(rep_raw, doc_id)
+                rep_doc = parse_elis_document(
+                    rep_raw, rep_row, rep_info, rep_ver, as_of, is_current=True
+                )
+            except Exception as exc:
+                holds.append({
+                    "id": doc_id,
+                    "version": rep_ver,
+                    "name": existing["name"],
+                    "reason": "repeal_fetch_or_parse_failed",
+                    "error": str(exc),
+                })
+                continue
+
+            # Strict R-04 checks: ID match, valid non-future dates, repeal evidence, no conflict.
+            eff = rep_doc.get("effective")
+            prom = rep_doc.get("promulgated")
+            if rep_doc["id"] != doc_id:
+                holds.append({"id": doc_id, "version": rep_ver, "name": existing["name"], "reason": "repeal_id_mismatch"})
+                continue
+            if not (_is_valid_iso(eff) and _is_valid_iso(prom)):
+                holds.append({"id": doc_id, "version": rep_ver, "name": existing["name"], "reason": "repeal_missing_effective_or_promulgated", "effective": eff, "promulgated": prom})
+                continue
+            if eff > as_of or prom > as_of:
+                holds.append({"id": doc_id, "version": rep_ver, "name": existing["name"], "reason": "repeal_effective_in_future", "effective": eff, "promulgated": prom, "as_of": as_of})
+                continue
+            has_ev = _has_repeal_evidence(rep_doc, rep_meta)
+            if not has_ev or (_has_operative_section(rep_doc["sections"]) and not rep_meta.get("repealed")):
+                holds.append({"id": doc_id, "version": rep_ver, "name": existing["name"], "reason": "repeal_body_conflicts_with_list"})
+                continue
+
             rep_doc["status"] = "폐지"
             if not rep_doc.get("change"):
                 rep_doc["change"] = "폐지"
@@ -1310,6 +1738,15 @@ def plan_sync_changes(
                     "official_kind": existing["official_kind"],
                     "path": existing["path"],
                     "rep_doc": rep_doc,
+                    "repeal_basis": {
+                        "label": rep_row.get("listed_label"),
+                        "repeal_date": eff,
+                        "repeal_promulgated": prom,
+                        "repeal_number": rep_doc.get("number"),
+                        "repeal_hist_no": rep_ver,
+                        "repeal_source_url": rep_doc["source_url"],
+                        "repeal_raw_sha256": rep_doc["sha256"],
+                    },
                 }
             )
 
@@ -1321,7 +1758,11 @@ def plan_sync_changes(
         "corrections": corrections,
         "confirmed_repeals": confirmed_repeals,
         "unverified_missing": unverified_missing,
-        "scheduled_versions": scheduled_rows if scheduled_rows is not None else index_data.get("scheduled_versions", []),
+        "holds": holds,
+        "zip_metadata_only": zip_metadata_only,
+        "scheduled_versions": (
+            scheduled_rows if scheduled_rows is not None else index_data.get("scheduled_versions", [])
+        ),
         "verify_hashes": verify_hashes,
     }
 
@@ -1334,11 +1775,7 @@ def _order_events(docs: list[dict]) -> list[dict]:
     for group in by_id.values():
         group.sort(key=lambda d: int(d["version"]))
         next_d = group[-1]["promulgated"] or "1970-01-01"
-        next_n = (
-            int(group[-1]["number"])
-            if (group[-1]["number"] or "").isdigit()
-            else 0
-        )
+        next_n = int(group[-1]["number"]) if (group[-1]["number"] or "").isdigit() else 0
         for idx in range(len(group) - 1, -1, -1):
             item = group[idx]
             d = item["promulgated"] or next_d
@@ -1351,14 +1788,7 @@ def _order_events(docs: list[dict]) -> list[dict]:
             item["_sort_num"] = n
             next_d, next_n = d, n
         enriched.extend(group)
-    enriched.sort(
-        key=lambda d: (
-            d["_sort_date"],
-            d["_sort_num"],
-            str(d["id"]),
-            int(d["version"]),
-        )
-    )
+    enriched.sort(key=lambda d: (d["_sort_date"], d["_sort_num"], str(d["id"]), int(d["version"])))
     return enriched
 
 
@@ -1373,12 +1803,7 @@ def _remove_empty_parents(path: Path, stop_at: Path) -> None:
         cur = cur.parent
 
 
-def _commit_with_date(
-    git_bin: str,
-    repo_dir: Path,
-    message: str,
-    iso_date: str | None,
-) -> None:
+def _commit_with_date(git_bin: str, repo_dir: Path, message: str, iso_date: str | None) -> None:
     ts = kst_iso_timestamp(iso_date)
     env = dict(os.environ)
     env["GIT_AUTHOR_DATE"] = ts
@@ -1390,7 +1815,7 @@ def _commit_with_date(
     run_git(git_bin, ["commit", "-m", message], cwd=repo_dir, env=env)
 
 
-def _recompute_attachments_summary(entries: list[dict]) -> dict:
+def recompute_attachments_summary(entries: list[dict], *, scope: str) -> dict:
     docs_cnt = 0
     total_files = 0
     total_bytes = 0
@@ -1404,11 +1829,44 @@ def _recompute_attachments_summary(entries: list[dict]) -> dict:
                 total_bytes += int(f.get("size", 0))
                 stats[(f.get("extractor", "unknown"), f.get("status", "unknown"))] += 1
     return {
+        "scope": scope,
         "docs_with_attachments": docs_cnt,
         "total_files": total_files,
         "total_bytes": total_bytes,
         "by_extractor_status": {f"{k[0]}:{k[1]}": v for k, v in sorted(stats.items())},
     }
+
+
+def _merge_attachment_summaries(active_s: dict, repealed_s: dict) -> dict:
+    combined_stats = Counter()
+    for src in (active_s, repealed_s):
+        for k, v in src.get("by_extractor_status", {}).items():
+            combined_stats[k] += int(v)
+    return {
+        "scope": "archive_all",
+        "docs_with_attachments": active_s["docs_with_attachments"] + repealed_s["docs_with_attachments"],
+        "total_files": active_s["total_files"] + repealed_s["total_files"],
+        "total_bytes": active_s["total_bytes"] + repealed_s["total_bytes"],
+        "by_extractor_status": dict(sorted(combined_stats.items())),
+    }
+
+
+def _canonical_state(index_data: dict) -> str:
+    payload = {
+        "scheduled_versions": sorted(
+            index_data.get("scheduled_versions", []),
+            key=lambda x: (str(x.get("id", "")), str(x.get("version", ""))),
+        ),
+        "unverified_missing": sorted(
+            index_data.get("unverified_missing", []),
+            key=lambda x: str(x.get("id", "")),
+        ),
+        "holds": sorted(
+            index_data.get("holds", []),
+            key=lambda x: (str(x.get("id", "")), str(x.get("version", "")), str(x.get("reason", ""))),
+        ),
+    }
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
 def apply_sync_commits(
@@ -1423,7 +1881,17 @@ def apply_sync_commits(
     corrections = list(plan.get("corrections", []))
     confirmed_repeals = list(plan.get("confirmed_repeals", plan.get("removals", [])))
     unverified_missing = list(plan.get("unverified_missing", []))
+    holds = list(plan.get("holds", []))
+    scheduled_versions = list(plan.get("scheduled_versions", []))
     as_of = plan["as_of"]
+
+    candidate_state_obj = {
+        "scheduled_versions": scheduled_versions,
+        "unverified_missing": unverified_missing,
+        "holds": holds,
+    }
+    state_changed = _canonical_state(candidate_state_obj) != _canonical_state(index_data)
+    has_content_changes = bool(new_versions or corrections or confirmed_repeals)
 
     result = {
         "as_of": as_of,
@@ -1434,8 +1902,11 @@ def apply_sync_commits(
         "corrections_count": len(corrections),
         "removals_count": len(confirmed_repeals),
         "unverified_missing_count": len(unverified_missing),
+        "holds_count": len(holds),
+        "zip_metadata_only_count": len(plan.get("zip_metadata_only", [])),
         "renames_count": 0,
-        "scheduled_count": len(plan.get("scheduled_versions", [])),
+        "scheduled_count": len(scheduled_versions),
+        "state_changed": state_changed,
         "committed": False,
         "new_versions": [
             {
@@ -1455,6 +1926,7 @@ def apply_sync_commits(
                 "official_kind": d["official_kind"],
                 "name": d["name"],
                 "promulgated": d["promulgated"],
+                "revision_kind": d.get("_revision_kind", "content_correction"),
             }
             for d in corrections
         ],
@@ -1468,8 +1940,10 @@ def apply_sync_commits(
             for r in confirmed_repeals
         ],
         "unverified_missing": unverified_missing,
+        "holds": list(holds),
+        "zip_metadata_only": plan.get("zip_metadata_only", []),
     }
-    if dry_run or (not new_versions and not corrections and not confirmed_repeals):
+    if dry_run or (not has_content_changes and not state_changed):
         return result
 
     git_bin = git_bin or resolve_git_bin()
@@ -1483,21 +1957,95 @@ def apply_sync_commits(
     for doc in all_updates:
         doc_id = str(doc["id"])
         is_corr = bool(doc.get("_is_correction"))
+        rev_kind = doc.get("_revision_kind") or (
+            "content_correction" if is_corr else "enactment_or_amendment"
+        )
         new_path = doc_relpath(doc)
         occupant = active_id_by_path.get(new_path)
         if occupant is not None and occupant != doc_id:
-            raise ValueError(
-                f"sync path collision at {new_path}: {occupant} vs {doc_id}"
-            )
+            raise ValueError(f"sync path collision at {new_path}: {occupant} vs {doc_id}")
 
         existing = docs_by_id.get(doc_id)
         old_path = existing["path"] if existing is not None else None
+        old_file = (repo_dir / old_path) if old_path else None
+        old_att_dir = (old_file.parent / "별표") if old_file else None
         previous_path: str | None = None
-        if old_path is not None and old_path != new_path:
-            old_file = repo_dir / old_path
-            old_att_dir = old_file.parent / "별표"
+        is_rename = bool(old_path is not None and old_path != new_path)
+
+        # R-06: Write & verify NEW files BEFORE removing OLD files!
+        att_state = doc.get("_attachment_fetch_state", "no_attachment")
+        if att_state == "failed":
+            holds.append({
+                "id": doc_id,
+                "version": doc["version"],
+                "name": doc["name"],
+                "reason": "attachment_fetch_failed_at_apply",
+            })
+            result["holds"].append(holds[-1])
+            result["holds_count"] = len(holds)
+            continue
+
+        target = repo_dir / new_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        md_text = render_markdown(doc)
+        md_bytes = md_text.encode("utf-8")
+        md_sha = digest(md_bytes)
+        target.write_bytes(md_bytes)
+        run_git(git_bin, ["add", "--", new_path], cwd=repo_dir)
+
+        zip_bytes = doc.get("_zip_bytes")
+        att_meta = list(existing.get("attachments", [])) if existing else []
+        zip_sha = existing.get("attachments_zip_sha256") if existing else None
+        att_manifest_sha = existing.get("attachment_manifest_sha256") if existing else None
+
+        if zip_bytes is not None:
+            att_meta = _sync_doc_attachments(repo_dir, git_bin, {**doc, "path": new_path}, zip_bytes)
+            _verify_written_attachments(repo_dir, att_meta)
+            zip_sha = digest(zip_bytes)
+            att_manifest_sha = compute_attachment_manifest(att_meta)
+            att_status = "partial" if any(a["status"] != "ok" for a in att_meta) else "available"
+        elif "## 별표·서식" not in md_text:
+            att_dir = target.parent / "별표"
+            if att_dir.exists():
+                att_rel = att_dir.relative_to(repo_dir).as_posix()
+                subprocess.run(
+                    [git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", att_rel],
+                    cwd=repo_dir,
+                    check=True,
+                )
+                shutil.rmtree(att_dir, ignore_errors=True)
+            att_meta = []
+            zip_sha = None
+            att_manifest_sha = None
+            att_status = "no_attachment"
+        elif is_rename and old_att_dir and old_att_dir.exists():
+            # Preserve existing attachments across rename with rewritten paths
+            dest_att_dir = target.parent / "별표"
+            shutil.copytree(old_att_dir, dest_att_dir, dirs_exist_ok=True)
+            rewritten = []
+            for a in att_meta:
+                na = dict(a)
+                if a.get("original_path"):
+                    na["original_path"] = (dest_att_dir / Path(a["original_path"]).name).relative_to(repo_dir).as_posix()
+                if a.get("markdown_path"):
+                    na["markdown_path"] = (dest_att_dir / Path(a["markdown_path"]).name).relative_to(repo_dir).as_posix()
+                rewritten.append(na)
+            _verify_written_attachments(repo_dir, rewritten)
+            run_git(git_bin, ["add", "--", dest_att_dir.relative_to(repo_dir).as_posix()], cwd=repo_dir)
+            att_meta = rewritten
+            att_manifest_sha = compute_attachment_manifest(att_meta)
+            att_status = "partial" if any(a["status"] != "ok" for a in att_meta) else "available"
+        else:
+            att_status = (
+                "no_attachment"
+                if not att_meta
+                else ("partial" if any(a["status"] != "ok" for a in att_meta) else "available")
+            )
+
+        # Now safely remove OLD path & old 별표/ after new files passed verification.
+        if is_rename and old_path and old_file:
             run_git(git_bin, ["rm", "--quiet", "--", old_path], cwd=repo_dir)
-            if old_att_dir.exists():
+            if old_att_dir and old_att_dir.exists():
                 old_att_rel = old_att_dir.relative_to(repo_dir).as_posix()
                 subprocess.run(
                     [git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", old_att_rel],
@@ -1511,34 +2059,9 @@ def apply_sync_commits(
             total_renames += 1
             result["renames_count"] += 1
 
-        target = repo_dir / new_path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        md_text = render_markdown(doc)
-        target.write_text(md_text, encoding="utf-8")
-        run_git(git_bin, ["add", "--", new_path], cwd=repo_dir)
-
-        zip_bytes = doc.get("_zip_bytes")
-        att_meta = list(existing.get("attachments", [])) if existing else []
-        zip_sha = existing.get("attachments_zip_sha256") if existing else None
-        if zip_bytes is not None:
-            att_meta = _sync_doc_attachments(repo_dir, git_bin, {**doc, "path": new_path}, zip_bytes)
-            zip_sha = digest(zip_bytes)
-        elif "## 별표·서식" not in md_text:
-            att_dir = target.parent / "별표"
-            if att_dir.exists():
-                att_rel = att_dir.relative_to(repo_dir).as_posix()
-                subprocess.run(
-                    [git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", att_rel],
-                    cwd=repo_dir,
-                    check=True,
-                )
-                shutil.rmtree(att_dir, ignore_errors=True)
-            att_meta = []
-            zip_sha = None
-
         commit_doc = dict(doc)
         if is_corr:
-            commit_doc["change"] = "원문정정·첨부갱신"
+            commit_doc["change"] = "첨부갱신" if rev_kind == "attachment_correction" else "원문정정"
         _commit_with_date(
             git_bin,
             repo_dir,
@@ -1546,25 +2069,32 @@ def apply_sync_commits(
             as_of if is_corr else (doc["promulgated"] or doc.get("_sort_date") or as_of),
         )
 
+        # R-05: ALWAYS append immutable revision record so current == versions[-1].
         active_id_by_path[new_path] = doc_id
         prev_versions = list(existing.get("versions", [])) if existing else []
-        if not is_corr:
-            prev_versions.append(
-                {
-                    "version": doc["version"],
-                    "name": doc["name"],
-                    "official_kind": doc["official_kind"],
-                    "promulgated": doc["promulgated"],
-                    "effective": doc["effective"],
-                    "number": doc["number"],
-                    "change": doc["change"],
-                    "status": doc["status"],
-                    "sha256": doc["sha256"],
-                    "source_url": doc["source_url"],
-                    "path": new_path,
-                    "previous_path": previous_path,
-                }
-            )
+        prev_raw_sha = existing.get("sha256") if existing else None
+        prev_versions.append(
+            {
+                "revision_seq": len(prev_versions) + 1,
+                "revision_kind": rev_kind,
+                "version": doc["version"],
+                "name": doc["name"],
+                "official_kind": doc["official_kind"],
+                "promulgated": doc["promulgated"],
+                "effective": doc["effective"],
+                "number": doc["number"],
+                "change": doc["change"],
+                "status": doc["status"],
+                "sha256": doc["sha256"],
+                "previous_raw_sha256": prev_raw_sha,
+                "markdown_sha256": md_sha,
+                "attachment_manifest_sha256": att_manifest_sha,
+                "attachments_zip_sha256": zip_sha,
+                "source_url": doc["source_url"],
+                "path": new_path,
+                "previous_path": previous_path,
+            }
+        )
         new_entry = {
             "id": doc_id,
             "version": doc["version"],
@@ -1579,6 +2109,9 @@ def apply_sync_commits(
             "history_count": doc["history_count"],
             "exported_versions": len(prev_versions),
             "sha256": doc["sha256"],
+            "markdown_sha256": md_sha,
+            "attachment_status": att_status,
+            "attachment_manifest_sha256": att_manifest_sha,
             "source_url": doc["source_url"],
             "path": new_path,
             "versions": prev_versions,
@@ -1589,15 +2122,9 @@ def apply_sync_commits(
             new_entry["attachments_zip_sha256"] = zip_sha
         docs_by_id[doc_id] = new_entry
 
-    # Preserve repealed metadata across syncs.
+    # R-07: Confirmed repeals move both 본문.md and 별표/, rewrite attachment paths, preserve provenance.
     repealed_docs = list(index_data.get("repealed_documents", []))
-    repealed_by_id = {str(d["id"]): d for d in repealed_docs}
-    repealed_total_versions = int(
-        index_data.get(
-            "repealed_total_versions",
-            sum(len(d.get("versions", [])) for d in repealed_docs),
-        )
-    )
+    repealed_by_id = {str(d["id"]): dict(d) for d in repealed_docs}
     repealed_total_renames = int(index_data.get("repealed_total_renames", 0))
 
     for rem in confirmed_repeals:
@@ -1616,10 +2143,10 @@ def apply_sync_commits(
 
         rep_doc = rem.get("rep_doc")
         prev_md = old_file.read_text(encoding="utf-8") if old_file.is_file() else ""
+        merged_from = None
         if rep_doc is not None and not _has_operative_section(rep_doc["sections"]) and prev_md:
             body_start = prev_md.find("\n---\n", 4)
             prev_body = prev_md[body_start + 5 :] if body_start >= 0 else ""
-            # Strip H1 line and trailing 별표·서식 section.
             prev_body = re.sub(r"^\s*#\s+[^\n]+\n*", "", prev_body)
             prev_body = re.split(r"\n##\s+별표·서식", prev_body, maxsplit=1)[0].strip()
             note = (
@@ -1629,18 +2156,48 @@ def apply_sync_commits(
             merged = dict(rep_doc)
             merged["sections"] = [note, prev_body] + list(rep_doc["sections"]) if prev_body else list(rep_doc["sections"])
             md_text = render_markdown(merged)
+            merged_from = [
+                {
+                    "role": "last_operative",
+                    "alr_no": rem_id,
+                    "hist_no": existing_doc["version"] if existing_doc else None,
+                    "raw_sha256": existing_doc.get("sha256") if existing_doc else None,
+                    "source_url": existing_doc.get("source_url") if existing_doc else None,
+                },
+                {
+                    "role": "repeal_supplement",
+                    "alr_no": rem_id,
+                    "hist_no": rep_doc["version"],
+                    "raw_sha256": rep_doc["sha256"],
+                    "source_url": rep_doc["source_url"],
+                },
+            ]
         elif rep_doc is not None:
             md_text = render_markdown(rep_doc)
         else:
             md_text = re.sub(r"(?m)^상태:\s*.*$", "상태: '폐지'", prev_md, count=1)
 
-        run_git(git_bin, ["rm", "--quiet", "--", rem_path], cwd=repo_dir)
-        dest_file.write_text(md_text, encoding="utf-8")
+        md_bytes = md_text.encode("utf-8")
+        md_sha = digest(md_bytes)
+        dest_file.write_bytes(md_bytes)
         run_git(git_bin, ["add", "--", dest_rel], cwd=repo_dir)
 
-        if old_att_dir.exists():
+        moved_attachments: list[dict] = []
+        if old_att_dir.exists() and existing_doc and existing_doc.get("attachments"):
             dest_att_dir = dest_file.parent / "별표"
             shutil.copytree(old_att_dir, dest_att_dir, dirs_exist_ok=True)
+            for a in existing_doc["attachments"]:
+                na = dict(a)
+                na.setdefault("source_alr_no", rem_id)
+                na.setdefault("source_hist_no", existing_doc["version"])
+                na.setdefault("source_raw_sha256", existing_doc.get("sha256"))
+                if a.get("original_path"):
+                    na["original_path"] = (dest_att_dir / Path(a["original_path"]).name).relative_to(repo_dir).as_posix()
+                if a.get("markdown_path"):
+                    na["markdown_path"] = (dest_att_dir / Path(a["markdown_path"]).name).relative_to(repo_dir).as_posix()
+                moved_attachments.append(na)
+            _verify_written_attachments(repo_dir, moved_attachments)
+            run_git(git_bin, ["add", "--", dest_att_dir.relative_to(repo_dir).as_posix()], cwd=repo_dir)
             old_att_rel = old_att_dir.relative_to(repo_dir).as_posix()
             subprocess.run(
                 [git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", old_att_rel],
@@ -1648,8 +2205,8 @@ def apply_sync_commits(
                 check=True,
             )
             shutil.rmtree(old_att_dir, ignore_errors=True)
-            run_git(git_bin, ["add", "--", dest_att_dir.relative_to(repo_dir).as_posix()], cwd=repo_dir)
 
+        run_git(git_bin, ["rm", "--quiet", "--", rem_path], cwd=repo_dir)
         _remove_empty_parents(old_file, repo_dir)
         active_id_by_path.pop(rem_path, None)
         docs_by_id.pop(rem_id, None)
@@ -1658,6 +2215,20 @@ def apply_sync_commits(
             moved_entry = dict(existing_doc)
             moved_entry["status"] = "폐지"
             moved_entry["path"] = dest_rel
+            moved_entry["markdown_sha256"] = md_sha
+            if moved_attachments:
+                moved_entry["attachments"] = moved_attachments
+                moved_entry["attachment_manifest_sha256"] = compute_attachment_manifest(moved_attachments)
+                moved_entry["attachment_status"] = (
+                    "partial" if any(a["status"] != "ok" for a in moved_attachments) else "available"
+                )
+            else:
+                moved_entry.pop("attachments", None)
+                moved_entry["attachment_status"] = "no_attachment"
+            if merged_from:
+                moved_entry["merged_from"] = merged_from
+            if rem.get("repeal_basis"):
+                moved_entry["repeal_basis"] = rem["repeal_basis"]
             vers = list(moved_entry.get("versions", []))
             if rep_doc is not None:
                 moved_entry["version"] = rep_doc["version"]
@@ -1668,6 +2239,8 @@ def apply_sync_commits(
                 moved_entry["sha256"] = rep_doc["sha256"]
                 moved_entry["source_url"] = rep_doc["source_url"]
                 vers.append({
+                    "revision_seq": len(vers) + 1,
+                    "revision_kind": "repeal",
                     "version": rep_doc["version"],
                     "name": rep_doc["name"],
                     "official_kind": rep_doc["official_kind"],
@@ -1677,13 +2250,16 @@ def apply_sync_commits(
                     "change": rep_doc["change"],
                     "status": "폐지",
                     "sha256": rep_doc["sha256"],
+                    "previous_raw_sha256": existing_doc.get("sha256"),
+                    "markdown_sha256": md_sha,
                     "source_url": rep_doc["source_url"],
                     "path": dest_rel,
                     "previous_path": rem_path,
                 })
-                repealed_total_versions += len(vers)
             moved_entry["versions"] = vers
+            moved_entry["exported_versions"] = len(vers)
             repealed_by_id[rem_id] = moved_entry
+
         commit_date = rep_doc["promulgated"] if (rep_doc and rep_doc.get("promulgated")) else as_of
         msg = "\n".join(
             [
@@ -1696,39 +2272,54 @@ def apply_sync_commits(
         )
         _commit_with_date(git_bin, repo_dir, msg, commit_date)
 
+    # Recompute ALL aggregates cleanly from actual entries.
     entries = sorted(docs_by_id.values(), key=lambda d: (d["path"], str(d["id"])))
     counts_by_kind = _ordered_kind_counts(Counter(d["official_kind"] for d in entries))
     ver_counter = Counter()
     total_versions = 0
     for d in entries:
+        d["exported_versions"] = len(d.get("versions", []))
         for v in d.get("versions", []):
             ver_counter[v["official_kind"]] += 1
             total_versions += 1
     version_counts_by_kind = _ordered_kind_counts(ver_counter)
-    att_summary = _recompute_attachments_summary(entries)
+
+    rep_list = sorted(repealed_by_id.values(), key=lambda d: (d["path"], str(d["id"])))
+    rep_counts = _ordered_kind_counts(Counter(d["official_kind"] for d in rep_list))
+    rep_total_versions = 0
+    for d in rep_list:
+        d["exported_versions"] = len(d.get("versions", []))
+        rep_total_versions += len(d.get("versions", []))
+
+    active_att_summary = recompute_attachments_summary(entries, scope="active_only")
+    repealed_att_summary = recompute_attachments_summary(rep_list, scope="repealed_only")
+    archive_att_summary = _merge_attachment_summaries(active_att_summary, repealed_att_summary)
 
     updated_index = {
+        "schema_version": SCHEMA_VERSION,
         "mode": "history",
         "as_of": as_of,
         "institution": institution,
+        "jurisdiction": institution,
         "total_documents": len(entries),
         "total_versions": total_versions,
         "total_renames": total_renames,
         "counts_by_kind": counts_by_kind,
         "version_counts_by_kind": version_counts_by_kind,
         "documents": entries,
-        "attachments_summary": att_summary,
-        "scheduled_versions": plan.get("scheduled_versions", []),
+        "repealed_documents_count": len(rep_list),
+        "repealed_total_versions": rep_total_versions,
+        "repealed_total_renames": repealed_total_renames,
+        "repealed_counts_by_kind": rep_counts,
+        "repealed_documents": rep_list,
+        "attachments_summary": active_att_summary,
+        "active_attachments_summary": active_att_summary,
+        "repealed_attachments_summary": repealed_att_summary,
+        "archive_attachments_summary": archive_att_summary,
+        "scheduled_versions": scheduled_versions,
+        "unverified_missing": unverified_missing,
+        "holds": holds,
     }
-    rep_list = sorted(repealed_by_id.values(), key=lambda d: (d["path"], str(d["id"])))
-    rep_counts = _ordered_kind_counts(Counter(d["official_kind"] for d in rep_list))
-    if rep_list:
-        updated_index["repealed_documents_count"] = len(rep_list)
-        updated_index["repealed_total_versions"] = repealed_total_versions
-        updated_index["repealed_total_renames"] = repealed_total_renames
-        updated_index["repealed_counts_by_kind"] = rep_counts
-        updated_index["repealed_documents"] = rep_list
-
     (repo_dir / "index.json").write_text(
         json.dumps(updated_index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
@@ -1742,19 +2333,20 @@ def apply_sync_commits(
             counts_by_kind=counts_by_kind,
             version_counts_by_kind=version_counts_by_kind,
             repealed_documents_count=len(rep_list),
-            repealed_total_versions=repealed_total_versions,
+            repealed_total_versions=rep_total_versions,
             repealed_counts_by_kind=rep_counts,
-            attachments_summary=att_summary,
+            attachments_summary=active_att_summary,
+            archive_attachments_summary=archive_att_summary,
         ),
         encoding="utf-8",
     )
     run_git(git_bin, ["add", "--", "index.json", "README.md"], cwd=repo_dir)
-    _commit_with_date(
-        git_bin,
-        repo_dir,
-        f"chore: {as_of} 기준 성남시 자치법규 동기화 인덱스 및 README 갱신",
-        as_of,
+    commit_msg = (
+        f"chore: {as_of} 기준 성남시 자치법규 동기화 인덱스 및 README 갱신"
+        if has_content_changes
+        else f"chore: {as_of} 동기화 상태(예정·보류·미확인) 갱신"
     )
+    _commit_with_date(git_bin, repo_dir, commit_msg, as_of)
     result["committed"] = True
     return result
 
@@ -1769,26 +2361,22 @@ def format_markdown_summary(result: dict) -> str:
         f"| 변경 없음 | {result['unchanged']}건 |",
         f"| 신규·개정 판본 | {result['new_versions_count']}판본 |",
         f"| 동일 판본 정정·첨부 갱신 | {result.get('corrections_count', 0)}건 |",
+        f"| ZIP 메타데이터만 변경 | {result.get('zip_metadata_only_count', 0)}건 |",
         f"| 제명·분류 변경 | {result['renames_count']}건 |",
         f"| 폐지 확인·이동 | {result['removals_count']}건 |",
         f"| 미확인 목록 누락(보류) | {result.get('unverified_missing_count', 0)}건 |",
+        f"| 보류(HOLD) | {result.get('holds_count', 0)}건 |",
         f"| 시행 예정(`예`) 추적 | {result.get('scheduled_count', 0)}건 |",
         f"| 커밋 반영 여부 | {'예' if result['committed'] else '아니오'} |",
     ]
-    if result["new_versions"]:
-        lines.extend(["", "### 신규·개정 판본"])
-        for v in result["new_versions"][:30]:
-            lines.append(
-                f"- `{v['official_kind']}` **{v['name']}** (v{v['version']}, {v['promulgated'] or '일자미상'}, {v['change'] or '현행'})"
-            )
+    if result.get("holds"):
+        lines.extend(["", "### 보류(HOLD)"])
+        for h in result["holds"][:30]:
+            lines.append(f"- `{h.get('id')}` {h.get('name', '')} — `{h.get('reason')}`")
     if result.get("unverified_missing"):
         lines.extend(["", "### 미확인 목록 누락 (자동 폐지 보류)"])
         for u in result["unverified_missing"][:30]:
             lines.append(f"- `{u['official_kind']}` **{u['name']}** (`{u['id']}` — {u['reason']})")
-    if result["removals"]:
-        lines.extend(["", "### 폐지 확인·이동"])
-        for r in result["removals"][:30]:
-            lines.append(f"- `{r['official_kind']}` **{r['name']}** (`{r['path']}`)")
     return "\n".join(lines) + "\n"
 
 
@@ -1803,15 +2391,15 @@ def _write_summary(text: str, summary_file: Path | None) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Incremental ELIS sync for Seongnam-si ordinances."
-    )
+    parser = argparse.ArgumentParser(description="Incremental ELIS sync for Seongnam-si ordinances (v2).")
     parser.add_argument("--repo-dir", type=Path, default=Path("."))
     parser.add_argument("--as-of", default=None)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--verify-hashes", action="store_true")
+    parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--interval", type=float, default=0.35)
     parser.add_argument("--summary-file", type=Path, default=None)
+    parser.add_argument("--state-file", type=Path, default=None)
     args = parser.parse_args()
 
     as_of = args.as_of or today_kst()
@@ -1829,10 +2417,28 @@ def main() -> int:
             http,
             scheduled_rows=scheduled_rows,
             verify_hashes=args.verify_hashes,
+            limit=args.limit,
         )
-        result = apply_sync_commits(
-            repo_dir, index_data, plan, dry_run=args.dry_run
-        )
+        result = apply_sync_commits(repo_dir, index_data, plan, dry_run=args.dry_run)
+        result["observed_at"] = now_kst_iso()
+        if args.state_file is not None:
+            args.state_file.parent.mkdir(parents=True, exist_ok=True)
+            args.state_file.write_text(
+                json.dumps(
+                    {
+                        "observed_at": result["observed_at"],
+                        "as_of": as_of,
+                        "no_op": not result["committed"] and result["holds_count"] == 0,
+                        "scheduled_versions": plan["scheduled_versions"],
+                        "unverified_missing": plan["unverified_missing"],
+                        "holds": plan["holds"],
+                        "zip_metadata_only": plan.get("zip_metadata_only", []),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ) + "\n",
+                encoding="utf-8",
+            )
         summary_md = format_markdown_summary(result)
         _write_summary(summary_md, args.summary_file)
         print(json.dumps(result, ensure_ascii=False, indent=2))

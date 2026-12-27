@@ -16,13 +16,14 @@ on:
         default: false
         type: boolean
       verify_hashes:
-        description: "동일 판본 원문 HTML/첨부 ZIP 해시 정밀 검사"
+        description: "동일 판본 원문 HTML/첨부 manifest 정밀 검사"
         required: false
         default: false
         type: boolean
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: sync-elis
@@ -45,17 +46,23 @@ jobs:
       - name: Install system and Python dependencies
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils
-          python -m pip install -r tools/requirements.txt
+          python -m pip install -r tools/requirements.txt pytest==8.4.2
           python -m pip install pyhwp || echo "pyhwp install skipped; original HWP binaries will still be preserved"
 
-      - name: Run incremental ELIS sync
+      - name: Prepare isolated staging branch
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          git checkout -b "sync/elis-${RUN_ID}" origin/main
+
+      - name: Run incremental ELIS sync on staging branch
         env:
           INPUT_AS_OF: ${{ inputs.as_of }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_VERIFY_HASHES: ${{ inputs.verify_hashes }}
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          args=(tools/sync_elis.py --repo-dir .)
+          args=(tools/sync_elis.py --repo-dir . --summary-file sync_summary.md)
           if [ -n "$INPUT_AS_OF" ]; then
             args+=(--as-of "$INPUT_AS_OF")
           fi
@@ -67,13 +74,37 @@ jobs:
           elif [ "$EVENT_NAME" = "schedule" ] && [ "$(date -u +%u)" = "1" ]; then
             args+=(--verify-hashes)
           fi
-          python "${args[@]}"
+          python "${args[@]}" > sync_result.json
 
-      - name: Push new commits
+      - name: Run verification gates (tests, archive integrity, PR check)
         if: ${{ inputs.dry_run != true }}
         run: |
+          python -m pytest -q tools/test_tools.py
+          python tools/verify_archive.py --repo-dir .
           if [ -n "$(git rev-list origin/main..HEAD)" ]; then
-            git push origin HEAD:main
-          else
-            echo "No new commits to push."
+            python tools/check_pr.py --repo-dir . --base origin/main --head HEAD --summary-file pr_check_summary.md
           fi
+
+      - name: Push staging branch and open Pull Request (never direct push to main)
+        if: ${{ inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          branch="sync/elis-${RUN_ID}"
+          if [ -z "$(git rev-list origin/main..HEAD)" ]; then
+            echo "No changes to propose."
+            exit 0
+          fi
+          git push origin "HEAD:${branch}"
+          body_file="pr_body.md"
+          cat sync_summary.md > "$body_file"
+          if [ -f pr_check_summary.md ]; then
+            printf '\n---\n\n' >> "$body_file"
+            cat pr_check_summary.md >> "$body_file"
+          fi
+          gh pr create \
+            --base main \
+            --head "$branch" \
+            --title "chore(sync): ELIS 자동 동기화 제안 (${RUN_ID})" \
+            --body-file "$body_file"

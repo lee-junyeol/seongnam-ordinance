@@ -34,6 +34,9 @@ jobs:
       - name: Run tool unit tests
         run: python -m pytest -q tools/test_tools.py
 
+      - name: Verify full archive tree and index integrity
+        run: python tools/verify_archive.py --repo-dir .
+
       - name: Validate changed ordinances
         id: check
         run: |
