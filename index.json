@@ -1567,8 +1567,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 공무원 당직 및 비상근무 규칙/별표/[별지 제5호서식] 비상소집대상자명단.md",
           "size": 25651,
           "sha256": "f19ad2c1ca5e6312cda530e388aa1ba10bccd69aa6909b36652a3413c0a44ce7",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제6호서식] 비상소집인원현황.hwp",
@@ -2065,8 +2065,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 공영개발사업 공기업 지방채 발행 규칙/별표/[별지 제1호서식] 지방채증권매출실적보고.md",
           "size": 4073,
           "sha256": "781abf8a6abdf6a20f076d164a3c0542148eb67107861b5c8a7da3c9674ede22",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제2호서식] 지방채증권상환실적보고.hwp",
@@ -4816,8 +4816,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 납세자보호에 관한 사무처리 조례 시행규칙/별표/[별지 제45호서식]성남시 선정 대리인 지정 신청서.md",
           "size": 55543,
           "sha256": "e1e1f73410799685b374055bb1cc85f1b99ae952bdc7bd519b4480f291d0901b",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwpx",
+          "status": "ok"
         },
         {
           "filename": "[별지 제46호서식]성남시 선정 대리인 신청 결과 통지.hwp",
@@ -4825,8 +4825,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 납세자보호에 관한 사무처리 조례 시행규칙/별표/[별지 제46호서식]성남시 선정 대리인 신청 결과 통지.md",
           "size": 53494,
           "sha256": "005897adff96a34f80eada99af6453824ac3ded7d7c012e97a795235ea625d00",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwpx",
+          "status": "ok"
         },
         {
           "filename": "[별지 제47호서식]성남시 선정 대리인 지정 사건 명세.hwp",
@@ -4834,8 +4834,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 납세자보호에 관한 사무처리 조례 시행규칙/별표/[별지 제47호서식]성남시 선정 대리인 지정 사건 명세.md",
           "size": 42506,
           "sha256": "ad60cc377272aa8541e91eaf0880f81ecc55ffdba8058a4f01ea7f1cc5ba2474",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwpx",
+          "status": "ok"
         }
       ]
     },
@@ -7399,8 +7399,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 복정지구 토지구획정리사업 청산금 취급 규칙/별표/[별지 제4호서식] 불환지청산조서.md",
           "size": 4825,
           "sha256": "7dd4e8473dee2d51ceb6388460f33c058f41dd5efc80310f95262cbc3226c644",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제5호서식] 청산금과오납정리부.hwp",
@@ -7426,8 +7426,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 복정지구 토지구획정리사업 청산금 취급 규칙/별표/[별지 제7호서식] 청산금상계신청서.md",
           "size": 3334,
           "sha256": "df3efad710a777dd103fb6137d417bccdffb0412e65da0eea223879ed238634d",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제8호서식] 청산금과오납금환불통지서.hwp",
@@ -7493,8 +7493,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 복정지구 토지구획정리사업 체비지 매각 규칙/별표/[별지 제1호서식] 매각보류공고.md",
           "size": 2827,
           "sha256": "278b84c7fa935e6daceec086bf40e6e94ed54648825f336b18b7d4e310c33597",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제2호서식] 체비지매수신청서.hwp",
@@ -7520,8 +7520,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 복정지구 토지구획정리사업 체비지 매각 규칙/별표/[별지 제4호서식] 체비지증명원.md",
           "size": 3351,
           "sha256": "725587da9b52a57d83de64361e5fcd2087fdd24878e0da6cd21ece76182a6a98",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제5호서식] 체비지명의변경신청서.hwp",
@@ -9635,8 +9635,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 성과관리 및 평가에 관한 규칙/별표/[별표] 평가단 세부 구성 현황.md",
           "size": 3673,
           "sha256": "e97eff161d6daa6e0a685a449dc601d8bee6acd51a6c6b0838d7a3cd089080bd",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         }
       ]
     },
@@ -13059,8 +13059,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 야외공연장 사용 조례 시행규칙/별표/서식1 성남시야외공연장사용신청서.md",
           "size": 3967,
           "sha256": "62f3c76778f233afb9933f7916471c6acb8735c1b01c632925644142be5d205c",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "서식2 성남시야외공연장사용변경허가신청서.hwp",
@@ -13077,8 +13077,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 야외공연장 사용 조례 시행규칙/별표/서식3 성남시야외공연장사용허가서.md",
           "size": 3344,
           "sha256": "b42f6baf9851a602046ea631ada9b521d2f5748260d57da9f82597781fc451b0",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "서식4 성남시야외공연장사용허가대장.hwp",
@@ -18870,8 +18870,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제1호서식] 체육시설사용허가신청서.md",
           "size": 5564,
           "sha256": "11366f996b24e35340ee55cc236e70fcfce149455b14420d01ce375802c389b6",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제2호서식] 체육시설사용허가서.hwp",
@@ -18879,8 +18879,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제2호서식] 체육시설사용허가서.md",
           "size": 24776,
           "sha256": "38fe40e8250c91e456b673fdcde0a6a2ac2a9b9ba04790cc6bc2a2b9cb91d3d1",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제3호서식] 체육시설사용변경신청서.hwp",
@@ -18888,8 +18888,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제3호서식] 체육시설사용변경신청서.md",
           "size": 4523,
           "sha256": "d7b09b8c1b32c1e483f0a3c795cfa277e574a744fb65c37f803bb285ac7a6982",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제4호서식] 체육시설사용변경허가서.hwp",
@@ -18897,8 +18897,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제4호서식] 체육시설사용변경허가서.md",
           "size": 25265,
           "sha256": "e2ce15334c93d149985835edec0df8d8632376b7859f7b5a519ef78412f142e4",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제5호서식] 체육시설이용사용신청서.hwp",
@@ -18906,8 +18906,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제5호서식] 체육시설이용사용신청서.md",
           "size": 4237,
           "sha256": "d655852cf2b9731a2ead14f070712d97399f362d2a382a94304df0cc106a3a1e",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제6호서식] 체육시설이용사용승인서.hwp",
@@ -18915,8 +18915,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제6호서식] 체육시설이용사용승인서.md",
           "size": 3524,
           "sha256": "c0a1ae345b941d22a81d7b9b35c18fedd56df2d8d813676b815d0ef8984a7969",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제7호서식] 라디오·텔레비젼 방송중계신청서.hwp",
@@ -18924,8 +18924,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제7호서식] 라디오·텔레비젼 방송중계신청서.md",
           "size": 3786,
           "sha256": "fb864c4bd8fb40f9128cb6201ce181606c2f56da31d3139ed4eeac8d70222c9c",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제8호서식] 성남시체육시설사용확인서.hwp",
@@ -18942,8 +18942,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제9호서식] 영수증.md",
           "size": 4563,
           "sha256": "a4753d8cffcf581998aa583cdb7eee1fd3a8773da473147cf8ed41a8dea6d36a",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제10호서식] 사용료반환신청서.hwp",
@@ -18960,8 +18960,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제11호서식] 출입증.md",
           "size": 24527,
           "sha256": "e70313b448947c37792e60ad21c12e7cb41072468a5fd7fe9f85029410bb90a9",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제12호서식] 출입증발급대장.hwp",
@@ -18969,8 +18969,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제12호서식] 출입증발급대장.md",
           "size": 4021,
           "sha256": "23fc8f334a82fc179ecadb3dbe93f585960ac1342c319b47cfe0bc7b955a6169",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제13호서식] 입장권.hwp",
@@ -18978,8 +18978,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제13호서식] 입장권.md",
           "size": 24158,
           "sha256": "38d217ffb2baf27ca7135a81b74188c28bea4f5eccbbe6aac569192ff705bf5a",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제14호서식] 수입보고서.hwp",
@@ -18987,8 +18987,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제14호서식] 수입보고서.md",
           "size": 4609,
           "sha256": "70e34b366ac41fe828700c55d160037c8715dd08e53d578e18a97b44bc0eb4fc",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제15호서식] 대회관람권 검인신청서.hwp",
@@ -18996,8 +18996,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제15호서식] 대회관람권 검인신청서.md",
           "size": 4886,
           "sha256": "65f0e64e8cb04038f4106dd79b84220c213d3b5f8f200130d817bc97111e6d00",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제16호서식] 관람권매상보고.hwp",
@@ -19005,8 +19005,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 체육시설 관리 운영 조례 시행규칙/별표/[별지 제16호서식] 관람권매상보고.md",
           "size": 4674,
           "sha256": "0ba5bc0439826cae90739e30d0ee8dd0ad8348ddd2cb0e2564dc58f840f10ca0",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         }
       ]
     },
@@ -19436,8 +19436,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 폐기물 관리에 관한 조례 시행규칙/별표/서식1 공중용일반폐기물보관용기관련대장.md",
           "size": 3425,
           "sha256": "a05b5ffb18d25250bdd5b94eabe0835da923f55e94f5048bf70b3896f59bec8c",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         }
       ]
     },
@@ -22075,8 +22075,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 환경에너지시설 관리 및 운영 조례 시행규칙/별표/별표1 반입의제한사유및반입금지기간.md",
           "size": 10220,
           "sha256": "56e2da14a278c3fd173fab9e259a27812de72e1367ebb4de8cc2861884be031e",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "별표2 환경에너지시설사용자준수사항.hwp",
@@ -22084,8 +22084,8 @@
           "markdown_path": "경기도/성남시/규칙/성남시 환경에너지시설 관리 및 운영 조례 시행규칙/별표/별표2 환경에너지시설사용자준수사항.md",
           "size": 8617,
           "sha256": "b890d5593a8b2423cf7d14d27ab4ab0f20899ca222aa61f51b56ba816c558ebd",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "서식1 계량카드발급신청서.hwp",
@@ -24501,8 +24501,8 @@
           "markdown_path": "경기도/성남시/예규/성남시 산성유원지 부설주차장 운영 지침/별표/[별표 1] 주차카드.md",
           "size": 3706,
           "sha256": "e0b42e309ac65b4348982929a2e0a8c2738fcff8f3c5afb7ef3496b612be2c45",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별표 2] 산성유원지공영주차장이용안내.hwp",
@@ -24510,8 +24510,8 @@
           "markdown_path": "경기도/성남시/예규/성남시 산성유원지 부설주차장 운영 지침/별표/[별표 2] 산성유원지공영주차장이용안내.md",
           "size": 25615,
           "sha256": "10f13837fdbb2198183a0f05b640bcf5ab68b4c90c358c969f3ca1b8d5e13f2a",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별표 3] 주차장표시.hwp",
@@ -24519,8 +24519,8 @@
           "markdown_path": "경기도/성남시/예규/성남시 산성유원지 부설주차장 운영 지침/별표/[별표 3] 주차장표시.md",
           "size": 32036,
           "sha256": "cf012fdf3992949b3e557acaccdaf9cb7ef13eadf39423639b4f339a8ddc5d73",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         }
       ]
     },
@@ -30898,8 +30898,8 @@
           "markdown_path": "경기도/성남시/조례/성남시 공간정보시스템 운영 조례/별표/서식4 접수증.md",
           "size": 2671,
           "sha256": "a0e38efdacd512fea5bce1915ab6d5f5ba59e80bfcd3b716b743470838631454",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "서식5 위임장.hwp",
@@ -37607,8 +37607,8 @@
           "markdown_path": "경기도/성남시/조례/성남시 기술자문위원회 설치 및 운영에 관한 조례/별표/[별표 1]사전검토서.md",
           "size": 7224,
           "sha256": "5dee70a55dbde3f6e6e17c841b68c2ebafa0dad1ef7f0c769e33009b326eceaf",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별표 2]기술자문세부검토사항.hwp",
@@ -37652,8 +37652,8 @@
           "markdown_path": "경기도/성남시/조례/성남시 기술자문위원회 설치 및 운영에 관한 조례/별표/[별지 제4호서식]자문의견.md",
           "size": 2448,
           "sha256": "06431ff739f4843f62f0b5cacfcd3a40dcdd03c097dc7bcad066faf516a448ea",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제5호서식]자문위원서명록.hwp",
@@ -37661,8 +37661,8 @@
           "markdown_path": "경기도/성남시/조례/성남시 기술자문위원회 설치 및 운영에 관한 조례/별표/[별지 제5호서식]자문위원서명록.md",
           "size": 2888,
           "sha256": "24ac8bfd8e7a5a08f62fc75001cdae5d3717d35cb8417c8531cac05f2eeea164",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제6호서식]관계관참석자명단.hwp",
@@ -37679,8 +37679,8 @@
           "markdown_path": "경기도/성남시/조례/성남시 기술자문위원회 설치 및 운영에 관한 조례/별표/[별지 제7호서식]위원선정및참석현황.md",
           "size": 3756,
           "sha256": "5dcbdd7e5039052bbb81cbb995aa68f22eca1616cdd8d37852eb2444be4bd650",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제8호서식]회의내용.hwp",
@@ -37688,8 +37688,8 @@
           "markdown_path": "경기도/성남시/조례/성남시 기술자문위원회 설치 및 운영에 관한 조례/별표/[별지 제8호서식]회의내용.md",
           "size": 2278,
           "sha256": "48d3e848414b64c5b3542b1963ab50f8023c98f3cb6f17bdc912429c8016da35",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제9호서식]심의대장.txt",
@@ -42654,8 +42654,8 @@
           "markdown_path": "경기도/성남시/조례/성남시 도시공원 및 녹지 등에 관한 조례/별표/[별표 3] 공원시설의관리위탁료.md",
           "size": 3808,
           "sha256": "1c050c0cdcb5e30d84b6fb8042bc4644bcab27c9f809dc08e2956a266464b157",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별표 4] 공원점용료.hwp",
@@ -56782,8 +56782,8 @@
           "markdown_path": "경기도/성남시/조례/성남시 여성플러스센터 설치 및 운영 조례/별표/[별표 1] 교육수강료.md",
           "size": 21576,
           "sha256": "88124ec32d8f1e536bda265fae04d5c86e5b60743ce7bbd128eae7beca21fcd2",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwpx",
+          "status": "ok"
         }
       ]
     },
@@ -61768,8 +61768,8 @@
           "markdown_path": "경기도/성남시/조례/성남시 장사시설의 설치 및 운영 조례/별표/[별지 제3호서식] 사용자의사용권승계신고서.md",
           "size": 24200,
           "sha256": "d8a6b5c13c16665f16e3a469d0c8157d26b0903d7deef15631a8202e7115211f",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         }
       ]
     },
@@ -76609,8 +76609,8 @@
           "markdown_path": "경기도/성남시/조례/성남시 회계관계 공무원 재정보증 조례/별표/[별지 제3호서식] 국체증권 납입서.md",
           "size": 2621,
           "sha256": "9cfb2b995070c4465b6fe11c67586889e4dd6e7f6333a83f0686a631c2da2a1e",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제4호서식] 재정보증서.hwp",
@@ -76627,8 +76627,8 @@
           "markdown_path": "경기도/성남시/조례/성남시 회계관계 공무원 재정보증 조례/별표/[별지 제5호서식] 재산보증인계산조서.md",
           "size": 3561,
           "sha256": "27ab9786049f8f6e0d4121ac5c2aba9820862b091e96bfa05ed58bd2ea624d0e",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         }
       ]
     },
@@ -81380,8 +81380,8 @@
           "markdown_path": "경기도/성남시/훈령/성남시 개인택시운송사업면허 사무처리 규정/별표/[별표 2]구비서류.md",
           "size": 85376,
           "sha256": "0303fdc606165223e398b2832f00e4cd5d7fbecbec0d8c07b19fae800285cab6",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwpx",
+          "status": "ok"
         }
       ]
     },
@@ -85562,8 +85562,8 @@
           "markdown_path": "경기도/성남시/훈령/성남시 민방공경보단말 운영 규정/별표/[별지 제1-1호서식] 민방공경보단말이력카드.md",
           "size": 4568,
           "sha256": "42f9c078d5c57d159455b76bdc0f25db9ba57cf275686d16abadc8c64cbc2977",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제1-2호서식] 관리책임이과내역,수리및운영내역.hwp",
@@ -88744,8 +88744,8 @@
           "markdown_path": "경기도/성남시/훈령/성남시 행정자료실 운영 규정/별표/[별지 제1호서식] 자료수집대장.md",
           "size": 2672,
           "sha256": "d7ec0782d60059e4765bae7e9438c25de178b577e52d10e89f8c41d8d863c7de",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제2호서식] 자료수집신청서.hwp",
@@ -88771,8 +88771,8 @@
           "markdown_path": "경기도/성남시/훈령/성남시 행정자료실 운영 규정/별표/[별지 제4호서식] 자료대출대장.md",
           "size": 2782,
           "sha256": "3c950b754b434a8cfdc10d19e0d8e7f7afce00cc7dbacb272a0b8552c4c2eb0d",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제5호서식] 정기간행물대출대장.hwp",
@@ -88798,8 +88798,8 @@
           "markdown_path": "경기도/성남시/훈령/성남시 행정자료실 운영 규정/별표/[별지 제7호서식] 자료반납요구서.md",
           "size": 2608,
           "sha256": "3229f8f192567cae8c1798fabbcc6c124daa9b16506f0c8c6e944b6d554300e6",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제8호서식] 자료변상통보서.hwp",
@@ -88816,8 +88816,8 @@
           "markdown_path": "경기도/성남시/훈령/성남시 행정자료실 운영 규정/별표/[별지 제9호서식] 일반인자료열람대장.md",
           "size": 2247,
           "sha256": "29a3e60d2f6b211ec7c130dffd9e7e1a765fcf93a868f497585a649d11c5f66f",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별지 제10호서식] 일반인자료대출대장.hwp",
@@ -88967,8 +88967,8 @@
           "markdown_path": "경기도/성남시/훈령/성남시 환경관리원 복무 규정/별표/별표2 휴가규정표.md",
           "size": 4289,
           "sha256": "1b49c66a307ff60dc315253d6adea67db4e72c76cfc19eca3c1d44948f5c3576",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "서식1 근무상황부.hwp",
@@ -88976,8 +88976,8 @@
           "markdown_path": "경기도/성남시/훈령/성남시 환경관리원 복무 규정/별표/서식1 근무상황부.md",
           "size": 5021,
           "sha256": "eaa1b84b1826e0f8625b9296d8d4739da0c240475f121e11d8a1af82a669fd73",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "서식2 퇴직금중간정산신청서.hwp",
@@ -89184,8 +89184,8 @@
           "markdown_path": "경기도/성남시/훈령/성남시공무원매점운영규정/별표/[별표 1] 매점운영요원정원표.md",
           "size": 2730,
           "sha256": "d1a08aea86f707b62630a8960530b6e1bbc3540322b049b723096566165d9ae6",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별표 2] 총계정원장.hwp",
@@ -89193,8 +89193,8 @@
           "markdown_path": "경기도/성남시/훈령/성남시공무원매점운영규정/별표/[별표 2] 총계정원장.md",
           "size": 5814,
           "sha256": "6f7a6997f7f56d434eef30618d74b6ddffc14ba36aae19f1e7ddb36dd9c61071",
-          "extractor": "hwp",
-          "status": "failed"
+          "extractor": "hwp3_legacy",
+          "status": "unsupported_legacy_hwp3"
         },
         {
           "filename": "[별표 3] 표준계정과목및해소.hwp",
@@ -106941,11 +106941,12 @@
     "total_files": 2230,
     "total_bytes": 112080771,
     "by_extractor_status": {
-      "hwp:failed": 54,
+      "hwp:failed": 1,
+      "hwp3_legacy:unsupported_legacy_hwp3": 48,
       "hwp5html:ok": 1956,
       "hwp5txt:failed": 1,
       "hwp5txt:ok": 4,
-      "hwpx:ok": 92,
+      "hwpx:ok": 97,
       "txt:ok": 123
     }
   }
