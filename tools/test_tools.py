@@ -239,6 +239,16 @@ def test_r01_attachment_manifest_and_failure_hold(tmp_path: Path):
     assert len(plan_meta["corrections"]) == 0
     assert len(plan_meta["zip_metadata_only"]) == 1
 
+    # CSRF-only raw HTML change (identical rendered legal Markdown) -> NOT a false correction
+    csrf_raw = raw.replace(b"<html>", b"<html><meta name='_csrf' content='new-uuid'/>")
+    class CsrfHttp:
+        def get(self, url):
+            return csrf_raw
+    with patch.object(sync_elis, "fetch_attachment_zip", return_value=z1):
+        plan_csrf = sync_elis.plan_sync_changes(idx, [row], "2026-12-27", CsrfHttp(), verify_hashes=True)
+    assert plan_csrf["unchanged"] == 1
+    assert len(plan_csrf["corrections"]) == 0
+
 
 # R-02: Scheduled-only state change commits and persists; repeated no-op stays idempotent
 def test_r02_scheduled_only_commits_and_is_idempotent(tmp_path: Path):

@@ -790,9 +790,13 @@ def fetch_elis_inventory(http: HttpClient) -> tuple[list[dict], list[dict]]:
                     "evidence_url": url,
                 }
             )
+        cnt_el = parsed.select_one("#listCnt")
+        cur_el = parsed.select_one("#curPage")
+        if cnt_el is None or cur_el is None or not str(cnt_el.get("value", "")).strip().isdigit() or not str(cur_el.get("value", "")).strip().isdigit():
+            raise RuntimeError(f"ELIS search page {page_number} missing numeric pagination fields")
         return (
-            int(parsed.select_one("#listCnt")["value"]),
-            int(parsed.select_one("#curPage")["value"]),
+            int(cnt_el["value"]),
+            int(cur_el["value"]),
             batch,
         )
 
@@ -890,9 +894,13 @@ def fetch_elis_repealed_map(http: HttpClient) -> dict[str, dict]:
                     "department": cells[5].get_text(strip=True),
                 }
             )
+        cnt_el = parsed.select_one("#listCnt")
+        cur_el = parsed.select_one("#curPage")
+        if cnt_el is None or cur_el is None or not str(cnt_el.get("value", "")).strip().isdigit() or not str(cur_el.get("value", "")).strip().isdigit():
+            raise RuntimeError(f"ELIS search page {page_number} missing numeric pagination fields")
         return (
-            int(parsed.select_one("#listCnt")["value"]),
-            int(parsed.select_one("#curPage")["value"]),
+            int(cnt_el["value"]),
+            int(cur_el["value"]),
             batch,
         )
 
@@ -1464,7 +1472,20 @@ def plan_sync_changes(
                 })
                 continue
 
-            html_changed = info["sha256"] != existing.get("sha256")
+            # Compare rendered legal Markdown (ignoring volatile CSRF tokens in raw HTML).
+            rendered_same_meta = render_markdown(
+                {
+                    **parsed,
+                    "as_of": index_data.get("as_of", as_of),
+                    "sha256": existing.get("sha256"),
+                    "history_count": existing.get("history_count", parsed["history_count"]),
+                }
+            ).encode("utf-8")
+            prev_md_sha = existing.get("markdown_sha256")
+            if prev_md_sha:
+                html_changed = digest(rendered_same_meta) != prev_md_sha
+            else:
+                html_changed = info["sha256"] != existing.get("sha256")
             has_att_section = "## 별표·서식" in render_markdown(parsed)
             zip_bytes: bytes | None = None
             att_changed = False
