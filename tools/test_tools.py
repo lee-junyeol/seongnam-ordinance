@@ -2,16 +2,20 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import build_handover  # noqa: E402
 import check_pr  # noqa: E402
 import sync_elis  # noqa: E402
 import verify_archive  # noqa: E402
@@ -57,6 +61,7 @@ def _init_temp_repo(tmp_path: Path, initial_doc: dict, *, zip_bytes: bytes | Non
     md_bytes = sync_elis.render_markdown(initial_doc).encode("utf-8")
     target.write_bytes(md_bytes)
     md_sha = sync_elis.digest(md_bytes)
+    sub_sha = sync_elis.compute_substantive_content_hash(initial_doc)
 
     atts = []
     zip_sha = None
@@ -79,10 +84,12 @@ def _init_temp_repo(tmp_path: Path, initial_doc: dict, *, zip_bytes: bytes | Non
         "number": initial_doc["number"],
         "change": initial_doc["change"],
         "status": initial_doc["status"],
+        "doc_as_of": initial_doc.get("as_of") or "2026-12-19",
         "history_count": initial_doc["history_count"],
         "exported_versions": 1,
         "sha256": initial_doc["sha256"],
         "markdown_sha256": md_sha,
+        "substantive_sha256": sub_sha,
         "attachment_status": att_status,
         "source_url": initial_doc["source_url"],
         "path": rel,
@@ -100,6 +107,7 @@ def _init_temp_repo(tmp_path: Path, initial_doc: dict, *, zip_bytes: bytes | Non
                 "status": initial_doc["status"],
                 "sha256": initial_doc["sha256"],
                 "markdown_sha256": md_sha,
+                "substantive_sha256": sub_sha,
                 "source_url": initial_doc["source_url"],
                 "path": rel,
                 "previous_path": None,
@@ -114,7 +122,7 @@ def _init_temp_repo(tmp_path: Path, initial_doc: dict, *, zip_bytes: bytes | Non
     act_sum = sync_elis.recompute_attachments_summary([doc_entry], scope="active_only")
     rep_sum = sync_elis.recompute_attachments_summary([], scope="repealed_only")
     idx = {
-        "schema_version": "1.0.0",
+        "schema_version": "1.1.0",
         "mode": "history",
         "as_of": "2026-12-19",
         "institution": "경기도 성남시",
@@ -146,31 +154,39 @@ def _init_temp_repo(tmp_path: Path, initial_doc: dict, *, zip_bytes: bytes | Non
     return repo, idx, git_bin
 
 
-# V-01: Mandatory byte-for-byte rendering parity using committed fixture (NO silent return!)
+# V-01: Mandatory byte-for-byte rendering parity using decoupled pinned fixture (NO silent return!)
 def test_sync_elis_matches_snlaw_rendering_byte_for_byte():
     repo_root = TOOLS_DIR.parent
     fixture_html = TOOLS_DIR / "fixtures" / "41130101250017-006.html"
     fixture_meta = TOOLS_DIR / "fixtures" / "41130101250017-006.meta.json"
+    fixture_expected = TOOLS_DIR / "fixtures" / "41130101250017-006.expected.md"
     assert fixture_html.is_file(), "Mandatory pinned ELIS fixture missing"
     assert fixture_meta.is_file(), "Mandatory pinned ELIS fixture meta missing"
+    assert fixture_expected.is_file(), "Mandatory pinned expected Markdown missing"
 
-    idx = json.loads((repo_root / "index.json").read_text(encoding="utf-8"))
-    target = next(d for d in idx["documents"] if d["id"] == "41130101250017")
     raw = fixture_html.read_bytes()
     meta = json.loads(fixture_meta.read_text(encoding="utf-8"))
+    pinned_ver = meta["version"]
+    pinned_as_of = meta["as_of"]
     row = {
-        "id": target["id"],
-        "listed_version": target["version"],
-        "kind": target["official_kind"],
-        "department": target["department"],
-        "amendment_date": target["promulgated"],
-        "change": target["change"],
+        "id": meta["id"],
+        "listed_version": pinned_ver,
+        "kind": meta["kind"],
+        "department": meta["department"],
+        "amendment_date": meta["amendment_date"],
+        "change": meta["change"],
     }
     parsed = sync_elis.parse_elis_document(
-        raw, row, meta, target["version"], idx["as_of"], is_current=True
+        raw, row, meta, pinned_ver, pinned_as_of, is_current=True
     )
-    expected = (repo_root / target["path"]).read_text(encoding="utf-8")
-    assert sync_elis.render_markdown(parsed) == expected
+    rendered = sync_elis.render_markdown(parsed)
+    assert rendered == fixture_expected.read_text(encoding="utf-8")
+
+    # Also verify live repo parity only while index.json still holds this exact pinned version/as_of
+    idx = json.loads((repo_root / "index.json").read_text(encoding="utf-8"))
+    target = next((d for d in idx["documents"] if d["id"] == meta["id"]), None)
+    if target is not None and str(target["version"]) == pinned_ver and idx.get("as_of") == pinned_as_of:
+        assert rendered == (repo_root / target["path"]).read_text(encoding="utf-8")
 
 
 def _mk_std_doc(
@@ -502,3 +518,341 @@ def test_c02_c03_hwpx_mixed_and_signature_routing():
 
     ext4, st4, _ = sync_elis.extract_attachment_markdown("mystery.bin", b"\x00\x01\x02\x03\x99\x88")
     assert ext4 == "unknown_binary" and st4 == "hold_unknown_format"
+
+
+# ---------------------------------------------------------------------------
+# Archive v3 Regression Tests (N-01 through N-07)
+# ---------------------------------------------------------------------------
+
+def test_n01_zip_duplicate_entry_names_and_stem_collisions(tmp_path: Path):
+    _, base = _mk_std_doc(
+        extra_body="<div><a id='attList001' href=\"javascript:fnAttListDown('41130000000001','001','001')\">dup</a></div>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("dup.txt", b"first")
+        zf.writestr("dup.txt", b"second")
+        zf.writestr("CASE.txt", b"upper")
+        zf.writestr("case.txt", b"lower")
+        zf.writestr("same_stem.hwp", b"hwp-content")
+        zf.writestr("same_stem.hwpx", b"hwpx-content")
+    dup_zip = buf.getvalue()
+
+    repo, idx, _git = _init_temp_repo(tmp_path, base, zip_bytes=dup_zip)
+    atts = idx["documents"][0]["attachments"]
+    assert len(atts) == 6
+    orig_paths = [a["original_path"] for a in atts]
+    md_paths = [a["markdown_path"] for a in atts]
+    assert len(set(orig_paths)) == 6
+    assert len(set(md_paths)) == 6
+
+    contents = sorted((repo / a["original_path"]).read_bytes() for a in atts)
+    assert contents == sorted([b"first", b"second", b"upper", b"lower", b"hwp-content", b"hwpx-content"])
+    assert all(a.get("name_collision_resolved") is True for a in atts)
+    assert len({a["entry_id"] for a in atts}) == 6
+
+    v_res = verify_archive.verify_archive(repo)
+    assert v_res["ok"] is True, v_res["errors"]
+
+
+def test_n02_atomic_staging_and_full_rollback(tmp_path: Path):
+    _, base = _mk_std_doc(
+        extra_body="<div><a id='attList001' href=\"javascript:fnAttListDown('41130000000001','001','001')\">ok</a></div>"
+    )
+    good_zip = _make_zip({"ok.txt": b"original-attachment"})
+    repo, idx, git = _init_temp_repo(tmp_path, base, zip_bytes=good_zip)
+    orig_head = sync_elis.run_git(git, ["rev-parse", "HEAD"], cwd=repo).stdout.strip()
+    orig_index_bytes = (repo / "index.json").read_bytes()
+    orig_body_path = repo / idx["documents"][0]["path"]
+    orig_body_bytes = orig_body_path.read_bytes()
+    orig_att_path = repo / idx["documents"][0]["attachments"][0]["original_path"]
+    orig_att_bytes = orig_att_path.read_bytes()
+
+    def assert_repo_untouched():
+        assert sync_elis.run_git(git, ["rev-parse", "HEAD"], cwd=repo).stdout.strip() == orig_head
+        assert sync_elis.run_git(git, ["status", "--porcelain"], cwd=repo).stdout.strip() == ""
+        assert (repo / "index.json").read_bytes() == orig_index_bytes
+        assert orig_body_path.read_bytes() == orig_body_bytes
+        assert orig_att_path.read_bytes() == orig_att_bytes
+
+    # 1. Corrupt ZIP on same-path update
+    corr_bad = {
+        **base,
+        "sha256": "c" * 64,
+        "sections": ["## 제1조(목적)\n수정.", "## 별표·서식\n- ok"],
+        "_is_correction": True,
+        "_revision_kind": "attachment_correction",
+        "_zip_bytes": b"NOT-A-ZIP",
+        "_attachment_fetch_state": "available",
+    }
+    with pytest.raises(zipfile.BadZipFile):
+        sync_elis.apply_sync_commits(repo, idx, {
+            "as_of": "2026-12-27", "unchanged": 0, "new_versions": [], "corrections": [corr_bad],
+            "confirmed_repeals": [], "unverified_missing": [], "holds": [], "scheduled_versions": [],
+        }, git_bin=git)
+    assert_repo_untouched()
+
+    # 2. Bad CRC ZIP on rename
+    bad_crc_buf = bytearray(good_zip)
+    # Flip a byte inside the compressed/stored payload area to break CRC32
+    idx_payload = bad_crc_buf.find(b"original-attachment")
+    assert idx_payload > 0
+    bad_crc_buf[idx_payload] ^= 0xFF
+    _, renamed_bad = _mk_std_doc(
+        ver="002", name="성남시 개명 실패 조례", pub="2026-12-27", eff="2026-12-27", change="일부개정",
+        extra_body="<div><a id='attList001' href=\"javascript:fnAttListDown('41130000000001','002','001')\">ok</a></div>",
+    )
+    renamed_bad["_zip_bytes"] = bytes(bad_crc_buf)
+    renamed_bad["_attachment_fetch_state"] = "available"
+    with pytest.raises(zipfile.BadZipFile):
+        sync_elis.apply_sync_commits(repo, idx, {
+            "as_of": "2026-12-27", "unchanged": 0, "new_versions": [renamed_bad], "corrections": [],
+            "confirmed_repeals": [], "unverified_missing": [], "holds": [], "scheduled_versions": [],
+        }, git_bin=git)
+    assert_repo_untouched()
+
+    # 3. Simulated mid-write/commit failure on reclass (조례 -> 규칙) triggers full rollback
+    raw_reclass = _elis_html(
+        "성남시 재분류 규칙",
+        "[시행 2026.12.27] (일부개정) 2026.12.27 규칙 제9001호",
+        "<div id='0001001'><strong class='color-jo'>제1조(목적)</strong> 재분류.</div>"
+        "<div><a id='attList001' href=\"javascript:fnAttListDown('41130000000001','002','001')\">ok</a></div>",
+    )
+    reclass_doc = sync_elis.parse_elis_document(
+        raw_reclass, {"id": base["id"], "kind": "규칙", "department": "시험과"},
+        _info(base["id"], "002", raw_reclass), "002", "2026-12-27",
+    )
+    reclass_doc["_zip_bytes"] = _make_zip({"ok.txt": b"new-reclass-attachment"})
+    reclass_doc["_attachment_fetch_state"] = "available"
+    real_commit = sync_elis._commit_with_date
+    call_count = {"n": 0}
+    def boom_on_second_commit(*args, **kwargs):
+        call_count["n"] += 1
+        if call_count["n"] == 1:
+            raise OSError("simulated commit disk failure")
+        return real_commit(*args, **kwargs)
+    with patch.object(sync_elis, "_commit_with_date", side_effect=boom_on_second_commit):
+        with pytest.raises(OSError, match="simulated commit disk failure"):
+            sync_elis.apply_sync_commits(repo, idx, {
+                "as_of": "2026-12-27", "unchanged": 0, "new_versions": [reclass_doc], "corrections": [],
+                "confirmed_repeals": [], "unverified_missing": [], "holds": [], "scheduled_versions": [],
+            }, git_bin=git)
+    assert_repo_untouched()
+    assert not (repo / "경기도/성남시/규칙/성남시 재분류 규칙").exists()
+
+
+def test_n03_same_histno_eligibility_gate_real_and_mocked(tmp_path: Path):
+    raw_base, base = _mk_std_doc()
+    repo, idx, _git = _init_temp_repo(tmp_path, base)
+    row = {"id": base["id"], "listed_version": "001", "kind": "조례", "name": base["name"], "department": "시험과"}
+
+    # Real HTML parser cases
+    real_cases = {
+        "future": _elis_html(
+            base["name"], "[시행 2027.06.01] (제정) 2020.01.01 조례 제3001호",
+            "<div id='0001001'><strong class='color-jo'>제1조(목적)</strong> 미래.</div>",
+        ),
+        "missing_effective": _elis_html(
+            base["name"], "(제정) 2020.01.01 조례 제3001호",
+            "<div id='0001001'><strong class='color-jo'>제1조(목적)</strong> 미상.</div>",
+        ),
+        "repealed": _elis_html(
+            base["name"], "[시행 2020.01.01] (폐지) 2020.01.01 조례 제3001호",
+            "<div id='BUC0001'><strong>부칙</strong><br/>이 조례는 폐지한다.</div>",
+        ),
+        "partial": _elis_html(
+            base["name"], "[시행 2020.01.01] (제정) 2020.01.01 조례 제3001호",
+            "<div id='0001001'><strong class='color-jo'>제1조(목적)</strong> 본문.</div>"
+            "<div id='BUC0001'><strong>부칙</strong><br/>이 조례는 공포한 날부터 시행한다. 다만, 제3조는 2027년 1월 1일부터 시행한다.</div>",
+        ),
+    }
+    for label, html_bytes in real_cases.items():
+        class HtmlHttp:
+            def get(self, url, payload=html_bytes):
+                return payload
+        plan = sync_elis.plan_sync_changes(idx, [row], "2026-12-27", HtmlHttp(), verify_hashes=True, repo_dir=repo)
+        assert plan["corrections"] == [], f"{label} real HTML promoted to correction"
+        assert len(plan["holds"]) == 1, f"{label} real HTML missing HOLD"
+
+    # Mocked parse_elis_document boundary cases
+    class BaseHttp:
+        def get(self, url):
+            return raw_base
+    mock_cases = {
+        "future": {**base, "effective": "2027-06-01", "sha256": "1" * 64},
+        "missing_effective": {**base, "effective": None, "sha256": "2" * 64},
+        "repealed": {**base, "status": "폐지", "sha256": "3" * 64},
+        "partial": {
+            **base,
+            "sha256": "4" * 64,
+            "sections": [
+                "## 제1조(목적)\n본문.",
+                "## 부칙\n이 조례는 공포한 날부터 시행한다. 다만, 제3조의 개정규정은 2027년 1월 1일부터 시행한다.",
+            ],
+        },
+    }
+    for label, mocked in mock_cases.items():
+        with patch.object(sync_elis, "parse_elis_document", return_value=mocked):
+            plan = sync_elis.plan_sync_changes(idx, [row], "2026-12-27", BaseHttp(), verify_hashes=True, repo_dir=repo)
+        assert plan["corrections"] == [], f"{label} mocked parse promoted to correction"
+        assert len(plan["holds"]) == 1, f"{label} mocked parse missing HOLD"
+
+
+def test_n04_partial_commencement_proviso_patterns():
+    assert sync_elis._has_partial_commencement({
+        "version_text": "",
+        "sections": ["## 부칙\n이 조례는 공포한 날부터 시행한다. 다만, 제3조는 2027년 1월 1일부터 시행한다."],
+    }) is True
+    assert sync_elis._has_partial_commencement({
+        "version_text": "",
+        "sections": ["## 부칙\n이 조례는 공포한 날부터 시행한다. 다만, 제3조의 개정규정은 2027년 1월 1일부터 시행한다."],
+    }) is True
+    assert sync_elis._has_partial_commencement({
+        "version_text": "",
+        "sections": ["## 부칙\n제1조(시행일) 이 규칙은 공포한 날부터 시행한다. 다만, 별표 1의 개정규정은 공포 후 1년이 경과한 날부터 시행한다."],
+    }) is True
+    assert sync_elis._has_partial_commencement({
+        "version_text": "",
+        "sections": ["## 부칙\n제1조(시행일) 이 조례는 공포한 날부터 시행한다."],
+    }) is False
+
+
+def test_n05_verify_archive_rejects_all_five_tamperings(tmp_path: Path):
+    _, base = _mk_std_doc(
+        extra_body="<div><a id='attList001' href=\"javascript:fnAttListDown('41130000000001','001','001')\">ok</a></div>"
+    )
+    good_zip = _make_zip({"ok.txt": b"data"})
+    base_repo, _, _ = _init_temp_repo(tmp_path, base, zip_bytes=good_zip)
+    assert verify_archive.verify_archive(base_repo)["ok"] is True
+
+    def run_tamper(label: str, fn) -> dict:
+        t_repo = tmp_path / f"tamper_{label}"
+        shutil.copytree(base_repo, t_repo)
+        t_idx = json.loads((t_repo / "index.json").read_text(encoding="utf-8"))
+        fn(t_idx)
+        (t_repo / "index.json").write_text(json.dumps(t_idx, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return verify_archive.verify_archive(t_repo)
+
+    r1 = run_tamper("current_mismatch", lambda i: i["documents"][0].update({"version": "999", "effective": "2099-01-01", "status": "폐지"}))
+    assert not r1["ok"] and any("versions[-1]" in e for e in r1["errors"])
+
+    def drop_hashes(i):
+        i["documents"][0].pop("markdown_sha256", None)
+        i["documents"][0].pop("substantive_sha256", None)
+        i["documents"][0].pop("attachment_manifest_sha256", None)
+        i["documents"][0]["attachments"][0].pop("markdown_sha256", None)
+    r2 = run_tamper("missing_hashes", drop_hashes)
+    assert not r2["ok"] and any("missing required field" in e for e in r2["errors"])
+
+    def tamper_summary(i):
+        i["active_attachments_summary"]["by_extractor_status"] = {"fake:ok": 999}
+        i["version_counts_by_kind"] = {"조례": 999}
+    r3 = run_tamper("summary_tamper", tamper_summary)
+    assert not r3["ok"] and any("by_extractor_status" in e for e in r3["errors"]) and any("version_counts_by_kind" in e for e in r3["errors"])
+
+    def tamper_att_src(i):
+        i["documents"][0]["attachments"][0]["source_alr_no"] = "99999999999999"
+        i["documents"][0]["attachments"][0]["source_hist_no"] = "999"
+    r4 = run_tamper("att_source_tamper", tamper_att_src)
+    assert not r4["ok"] and any("source_alr_no" in e for e in r4["errors"]) and any("source_hist_no" in e for e in r4["errors"])
+
+    def dup_body(i):
+        dup = json.loads(json.dumps(i["documents"][0]))
+        dup["id"] = "41130000000002"
+        dup["source_url"] = sync_elis.body_url("41130000000002", "001")
+        dup.pop("attachments", None)
+        dup.pop("attachment_manifest_sha256", None)
+        dup["attachment_status"] = "no_attachment"
+        i["documents"].append(dup)
+        i["total_documents"] = 2
+        i["total_versions"] = 2
+        i["counts_by_kind"]["조례"] = 2
+        i["version_counts_by_kind"]["조례"] = 2
+    r5 = run_tamper("dup_body_path", dup_body)
+    assert not r5["ok"] and any("duplicate body path" in e for e in r5["errors"])
+
+
+def test_n06_substantive_hash_immune_to_global_as_of_and_csrf(tmp_path: Path):
+    raw, base = _mk_std_doc()
+    repo, idx, git = _init_temp_repo(tmp_path, base)
+    # Verify exact parity between doc-based and markdown-based substantive hashes
+    md_text = (repo / idx["documents"][0]["path"]).read_text(encoding="utf-8")
+    assert sync_elis.compute_substantive_content_hash(base) == sync_elis.compute_substantive_hash_from_markdown(md_text)
+
+    # Bump global as_of & rotate CSRF token -> unchanged=1, corrections=0
+    idx["as_of"] = "2026-12-27"
+    csrf_raw = raw.replace(b"<html>", b"<html><meta name='_csrf' content='rotated-uuid'/>")
+    row = {"id": base["id"], "listed_version": "001", "kind": "조례", "name": base["name"], "department": "시험과"}
+
+    class CsrfHttp:
+        def get(self, url):
+            return csrf_raw
+    plan = sync_elis.plan_sync_changes(idx, [row], "2026-12-27", CsrfHttp(), verify_hashes=True, repo_dir=repo)
+    assert plan["unchanged"] == 1
+    assert plan["corrections"] == []
+
+    # Substantive text change -> detected as correction
+    changed_raw = raw.replace("목적 본문이다.".encode("utf-8"), "목적 본문이 변경되었다.".encode("utf-8"))
+    class ChangedHttp:
+        def get(self, url):
+            return changed_raw
+    plan_chg = sync_elis.plan_sync_changes(idx, [row], "2026-12-27", ChangedHttp(), verify_hashes=True, repo_dir=repo)
+    assert len(plan_chg["corrections"]) == 1
+
+    # State-only update preserves data as_of and appends state_history
+    idx_orig = json.loads((repo / "index.json").read_text(encoding="utf-8"))
+    sched = [{"id": base["id"], "version": "002", "name": base["name"], "kind": "조례"}]
+    plan_state = sync_elis.plan_sync_changes(idx_orig, [row], "2026-12-27", None, scheduled_rows=sched)
+    res_state = sync_elis.apply_sync_commits(repo, idx_orig, plan_state, git_bin=git)
+    assert res_state["committed"] is True
+    idx_after = json.loads((repo / "index.json").read_text(encoding="utf-8"))
+    assert idx_after["as_of"] == "2026-12-19"
+    assert idx_after["state_observed_as_of"] == "2026-12-27"
+    assert len(idx_after["state_history"]) == 1
+    assert idx_after["documents"][0]["exported_versions"] == 1
+
+
+def test_n07_build_handover_commit_pinned_and_dirty_rejected(tmp_path: Path):
+    _, base = _mk_std_doc(ver="001")
+    repo, idx, git = _init_temp_repo(tmp_path, base)
+    base_sha = sync_elis.run_git(git, ["rev-parse", "HEAD"], cwd=repo).stdout.strip()
+
+    # Commit a rename (001 -> 002) to verify structured delta preserves old/new paths
+    _, renamed = _mk_std_doc(ver="002", name="성남시 개명 조례", pub="2026-12-27", eff="2026-12-27", change="일부개정")
+    sync_elis.apply_sync_commits(repo, idx, {
+        "as_of": "2026-12-27", "unchanged": 0, "new_versions": [renamed], "corrections": [],
+        "confirmed_repeals": [], "unverified_missing": [], "holds": [], "scheduled_versions": [],
+    }, git_bin=git)
+    head_sha = sync_elis.run_git(git, ["rev-parse", "HEAD"], cwd=repo).stdout.strip()
+
+    # Dirty working tree index with bogus version 999
+    dirty_idx = json.loads((repo / "index.json").read_text(encoding="utf-8"))
+    dirty_idx["documents"][0]["version"] = "999"
+    (repo / "index.json").write_text(json.dumps(dirty_idx, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    # Default MUST reject dirty working tree
+    with pytest.raises(RuntimeError, match="dirty working tree rejected"):
+        build_handover.build_handover(repo, tmp_path / "ho_fail", baseline_commit=base_sha)
+
+    # With allow_dirty=True, MUST read strictly from HEAD (002, never 999)
+    h1 = build_handover.build_handover(repo, tmp_path / "ho_1", baseline_commit=base_sha, allow_dirty=True)
+    h2 = build_handover.build_handover(repo, tmp_path / "ho_2", baseline_commit=base_sha, allow_dirty=True)
+    assert h1 == h2  # deterministic byte-identical hashes
+
+    ledger = json.loads((tmp_path / "ho_1" / "archive_inventory_ledger.json").read_text(encoding="utf-8"))
+    assert ledger["candidate_commit"] == head_sha
+    assert ledger["active_documents"][0]["version"] == "002"
+
+    delta_records = [
+        json.loads(line)
+        for line in (tmp_path / "ho_1" / "repository_delta.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    doc_deltas = [r for r in delta_records if r.get("record_type") == "document_delta"]
+    assert any(
+        r["id"] == base["id"]
+        and "renamed" in r["change_kinds"]
+        and "version_changed" in r["change_kinds"]
+        and r["old_path"] != r["new_path"]
+        for r in doc_deltas
+    )

@@ -40,8 +40,18 @@
 
 ## 자동 동기화 및 PR 검증 (GitHub Actions)
 
-- **일일 ELIS 동기화** (`.github/workflows/sync-elis.yml`): `main` 직접 push 없이 격리 스테이징 브랜치(`sync/elis-*`)에서 실행하고 `pytest` · `verify_archive.py` · `check_pr.py` 통과 시 PR을 생성합니다. 매주 월요일에는 `--verify-hashes`로 동일 `histNo` 원문·첨부 manifest 변경까지 검사합니다.
+- **수동 ELIS 동기화** (`.github/workflows/sync-elis.yml`): `main` 브랜치 보호·필수 PR 체크·사용자 발행 승인 확인 전까지 자동 `schedule` 실행을 비활성화하고 `workflow_dispatch`로만 실행합니다. 실행 시 `main` 직접 push 없이 격리 스테이징 브랜치(`sync/elis-*`)에서 임시 스테이징·원자적 롤백 검증 후 `pytest` · `verify_archive.py` · `check_pr.py` 통과 시 PR을 생성합니다.
 - **PR 검증 CI** (`.github/workflows/pr-check.yml`): `main` 대상 PR에서 `tools/test_tools.py`, `tools/verify_archive.py`, `tools/check_pr.py`를 실행합니다.
+
+## 안전성 보장 (Archive v3)
+
+- `ZipInfo` 직접 읽기 및 NFC+casefold 기반 중복/stem 충돌 격리(N-01)
+- 임시 디렉터리 선검증 후 트랜잭션 적용 및 실패 시 `git reset --hard` / `git clean -fd` 전체 롤백(N-02)
+- 신규·개정·이전판·동일 `histNo` 정밀검사 전 경로 공통 판본 적격성 게이트(N-03) 및 부칙 단서·조문별 별도 시행일 탐지(N-04)
+- 스키마 필수 필드·경로 유일성·현재↔최신 revision·해시·frontmatter·집계 전수 검증(N-05)
+- 전역 `as_of`/CSRF 변화와 분리된 `substantive_sha256` 실질 내용 해시 비교(N-06)
+- 커밋 고정(`HEAD` Git 객체) 기반 인계 생성 및 dirty working tree 기본 거부(N-07)
+- 첨부 `source_raw_sha256`는 소속 본문 HTML SHA-256이며, `ok` 상태는 무손실 의미 완전성을 의미하지 않습니다. 폐지 275건의 미수집 첨부는 `uncollected_or_unverified`로 구분합니다.
 
 ## 활용 예시
 

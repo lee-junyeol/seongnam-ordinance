@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import zipfile
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
@@ -37,6 +38,22 @@ OPERATIVE_SECTION_RE = re.compile(r"^#{2,3}\s+(?:제\s*\d+\s*조|전문\b)")
 PARTIAL_COMMENCEMENT_RE = re.compile(
     r"일부\s*시행|부분\s*시행|각\s*호의\s*구분에\s*따른\s*날부터\s*시행|시행일을\s*달리"
 )
+PARTIAL_PROVISO_RE = re.compile(
+    r"다만\s*,?[^.\n]*(?:부터\s*시행한다|시행한다|시행일은)"
+)
+PARTIAL_PROVISION_SPECIFIC_RE = re.compile(
+    r"(?:제\s*\d+\s*조(?:\s*의\s*\d+)?|별표|별지|개정\s*규정|신설\s*규정|삭제\s*규정)"
+    r"[^.\n]{0,80}(?:는|은)\s*[^.\n]{0,80}(?:부터\s*시행한다|시행한다)"
+)
+COMMENCEMENT_SENTENCE_RE = re.compile(r"[^.\n]*시행한다\.?")
+COMMENCEMENT_DATE_EXPR_RE = re.compile(
+    r"(?:\d{4}\s*년\s*\d{1,2}\s*월\s*\d{1,2}\s*일|공포\s*한\s*날|발령\s*한\s*날|"
+    r"공포\s*후\s*\d+\s*(?:년|개월|일)|발령\s*후\s*\d+\s*(?:년|개월|일)|"
+    r"고시\s*한\s*날|규칙으로\s*정하는\s*날|대통령령으로\s*정하는\s*날)"
+)
+LEADING_COMMENCEMENT_HEAD_RE = re.compile(
+    r"(?m)^\s*제\s*\d+\s*조\s*\([^)]*시행일[^)]*\)\s*"
+)
 REPEAL_EVIDENCE_RE = re.compile(
     r"부칙\s*[<〈\[(][^>〉\])]*폐지|폐지한다|타법폐지|일괄폐지|유효기간"
 )
@@ -44,7 +61,7 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
 USER_AGENT = "SNLaw-Sync/2.0 (official document archive)"
 MIN_ACTIVE_ROWS_GUARD = 800
-SCHEMA_VERSION = "1.0.0"
+SCHEMA_VERSION = "1.1.0"
 
 ALL_KINDS = ("조례", "규칙", "의회규칙", "훈령", "예규")
 REGION_PREFIX = Path("경기도") / "성남시"
@@ -551,6 +568,142 @@ def _ordered_kind_counts(counts: Counter) -> dict[str, int]:
     return ordered
 
 
+def _norm_key(name: str) -> str:
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _decode_zip_fullpath(info: zipfile.ZipInfo) -> str:
+    if info.flag_bits & 0x800:
+        decoded = info.filename
+    else:
+        try:
+            decoded = info.filename.encode("cp437").decode("cp949")
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            try:
+                decoded = info.filename.encode("cp437").decode("euc-kr")
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                decoded = info.filename
+    return decoded.replace("\\", "/")
+
+
+def extract_zip_entries_safe(zip_bytes: bytes) -> dict:
+    """Safely read every ZIP entry via ZipInfo and assign collision-free names (N-01).
+
+    - Validates full archive CRC via ``testzip()`` before returning any entry.
+    - ALWAYS reads bytes using ``zf.read(info)`` (never by filename string).
+    - Uses NFC+casefold normalization to detect duplicate entry names, basename
+      collisions, extracted ``.md`` stem collisions, and original ``.md`` vs
+      extracted ``.md`` collisions.
+    - Preserves exact legacy filenames when no collisions exist.
+    """
+    raw_entries: list[dict] = []
+    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        bad = zf.testzip()
+        if bad is not None:
+            raise zipfile.BadZipFile(f"corrupt ZIP entry CRC: {bad}")
+        idx = 0
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            idx += 1
+            data = zf.read(info)
+            zip_full = _decode_zip_fullpath(info)
+            decoded_base = _decode_zip_filename(info)
+            sha = digest(data)
+            raw_entries.append(
+                {
+                    "entry_index": idx,
+                    "entry_id": f"e{idx:03d}_{sha[:12]}",
+                    "zip_original_name": zip_full,
+                    "decoded_basename": decoded_base,
+                    "size": len(data),
+                    "sha256": sha,
+                    "data": data,
+                }
+            )
+
+    # First pass: count normalized collisions across original names, basenames, stems.
+    orig_full_counts = Counter(_norm_key(e["zip_original_name"]) for e in raw_entries)
+    base_counts = Counter(_norm_key(e["decoded_basename"]) for e in raw_entries)
+    stem_counts = Counter(_norm_key(Path(e["decoded_basename"]).stem) for e in raw_entries)
+    md_target_keys = Counter(
+        _norm_key(f"{Path(e['decoded_basename']).stem}.md") for e in raw_entries
+    )
+    orig_md_keys = {
+        _norm_key(e["decoded_basename"])
+        for e in raw_entries
+        if Path(e["decoded_basename"]).suffix.lower() == ".md"
+    }
+
+    used_keys: set[str] = set()
+    resolved_entries: list[dict] = []
+    collisions_detected = 0
+
+    for e in raw_entries:
+        base = e["decoded_basename"]
+        p = Path(base)
+        stem = p.stem
+        suffix = p.suffix
+        reasons: list[str] = []
+
+        if orig_full_counts[_norm_key(e["zip_original_name"])] > 1:
+            reasons.append("duplicate_zip_entry_name")
+        if base_counts[_norm_key(base)] > 1:
+            reasons.append("duplicate_basename_or_casefold")
+        if stem_counts[_norm_key(stem)] > 1:
+            reasons.append("duplicate_extracted_md_stem")
+        if md_target_keys[_norm_key(f"{stem}.md")] > 1 and "duplicate_extracted_md_stem" not in reasons:
+            reasons.append("duplicate_extracted_md_stem")
+        if _norm_key(base) in orig_md_keys and suffix.lower() == ".md":
+            reasons.append("original_md_collides_with_extracted_md")
+
+        if not reasons:
+            fname = base
+            md_name = f"{stem}.md"
+            if _norm_key(fname) in used_keys or _norm_key(md_name) in used_keys:
+                reasons.append("normalized_path_collision")
+
+        if reasons:
+            collisions_detected += 1
+            tag = f"e{e['entry_index']:03d}_{e['sha256'][:8]}"
+            attempt = 0
+            while True:
+                extra = "" if attempt == 0 else f"_{attempt}"
+                fname = f"{stem}__{tag}{extra}{suffix}"
+                md_name = f"{stem}__{tag}{extra}.md"
+                if (
+                    _norm_key(fname) not in used_keys
+                    and _norm_key(md_name) not in used_keys
+                    and _norm_key(fname) != _norm_key(md_name)
+                ):
+                    break
+                attempt += 1
+
+        used_keys.add(_norm_key(fname))
+        used_keys.add(_norm_key(md_name))
+        resolved_entries.append(
+            {
+                **e,
+                "filename": fname,
+                "md_filename": md_name,
+                "name_collision_resolved": bool(reasons),
+                "collision_reasons": reasons,
+            }
+        )
+
+    manifest_payload = sorted(
+        [[r["filename"], int(r["size"]), str(r["sha256"])] for r in resolved_entries]
+    )
+    manifest_sha = digest(
+        json.dumps(manifest_payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    )
+    return {
+        "manifest_sha256": manifest_sha,
+        "entries": resolved_entries,
+        "collisions_detected": collisions_detected,
+    }
+
+
 def compute_attachment_manifest(files: list[dict]) -> str:
     """Deterministic SHA-256 over sorted (filename, size, sha256) tuples."""
     canonical = sorted(
@@ -564,27 +717,81 @@ def compute_attachment_manifest(files: list[dict]) -> str:
 
 
 def inspect_zip_manifest(zip_bytes: bytes) -> tuple[str, list[tuple[str, int, str]]]:
-    """Decode ZIP entries and return (manifest_sha256, sorted entry tuples)."""
-    entries: list[tuple[str, int, str]] = []
-    used_names: dict[str, int] = {}
-    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            raw_bytes = zf.read(info.filename)
-            dec = _decode_zip_filename(info)
-            cnt = used_names.get(dec, 0)
-            used_names[dec] = cnt + 1
-            p = Path(dec)
-            fname = dec if cnt == 0 else f"{p.stem}_{cnt + 1}{p.suffix}"
-            entries.append((fname, len(raw_bytes), digest(raw_bytes)))
-    entries.sort()
-    payload = json.dumps(
-        [[n, sz, sh] for n, sz, sh in entries],
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return digest(payload), entries
+    """Decode ZIP entries safely via ZipInfo and return (manifest_sha256, sorted tuples)."""
+    extracted = extract_zip_entries_safe(zip_bytes)
+    entries = sorted(
+        (r["filename"], int(r["size"]), str(r["sha256"])) for r in extracted["entries"]
+    )
+    return extracted["manifest_sha256"], entries
+
+
+def _parse_frontmatter_and_body(md_text: str) -> tuple[dict[str, str | None], str]:
+    """Parse YAML frontmatter written by render_markdown and split legal body."""
+    m = re.match(r"\A---\n(.*?)\n---\n\n?(.*)\Z", md_text, re.S)
+    if not m:
+        return {}, md_text.strip()
+    fm: dict[str, str | None] = {}
+    for line in m.group(1).splitlines():
+        if ":" not in line:
+            continue
+        key, val = line.split(":", 1)
+        val = val.strip()
+        if val == "null":
+            fm[key.strip()] = None
+        elif val.startswith("'") and val.endswith("'") and len(val) >= 2:
+            fm[key.strip()] = val[1:-1].replace("''", "'")
+        elif val.startswith('"') and val.endswith('"'):
+            try:
+                fm[key.strip()] = str(json.loads(val))
+            except ValueError:
+                fm[key.strip()] = val[1:-1]
+        else:
+            fm[key.strip()] = val
+    return fm, m.group(2).strip()
+
+
+def compute_substantive_content_hash(doc: dict) -> str:
+    """Canonical SHA-256 of substantive legal content, independent of as_of / CSRF (N-06)."""
+    body_parts = [f"# {doc['name']}"]
+    body_parts.extend(s for s in doc.get("sections", []) if s)
+    body_text = "\n\n".join(body_parts).strip()
+    payload = {
+        "id": str(doc["id"]),
+        "version": str(doc["version"]),
+        "name": doc["name"],
+        "official_kind": doc["official_kind"],
+        "department": (doc.get("department") or "").strip() or None,
+        "promulgated": doc.get("promulgated") or None,
+        "effective": doc.get("effective") or None,
+        "number": str(doc["number"]) if doc.get("number") not in (None, "") else None,
+        "change": (doc.get("change") or "").strip() or None,
+        "status": doc["status"],
+        "body": body_text,
+    }
+    return digest(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    )
+
+
+def compute_substantive_hash_from_markdown(md_text: str) -> str:
+    """Compute identical substantive SHA-256 directly from rendered Markdown bytes."""
+    fm, body_text = _parse_frontmatter_and_body(md_text)
+    payload = {
+        "id": str(fm.get("elis_alr_no") or ""),
+        "version": str(fm.get("elis_hist_no") or ""),
+        "name": fm.get("자치법규명") or "",
+        "official_kind": fm.get("자치법규종류") or "",
+        "department": (fm.get("소관부서") or "").strip() or None,
+        "promulgated": fm.get("공포일자") or None,
+        "effective": fm.get("시행일자") or None,
+        "number": str(fm.get("공포번호")) if fm.get("공포번호") not in (None, "") else None,
+        "change": (fm.get("제개정구분") or "").strip() or None,
+        "status": fm.get("상태") or "",
+        "body": body_text,
+    }
+    return digest(
+        json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    )
 
 
 def render_history_readme(
@@ -1287,72 +1494,91 @@ def fetch_attachment_zip(
         return None
 
 
+def _stage_doc_attachments(
+    stage_att_dir: Path,
+    repo_rel_att_dir: str,
+    doc: dict,
+    zip_bytes: bytes,
+) -> tuple[list[dict], dict]:
+    """Extract and verify all attachments inside a staging directory (N-01, N-02)."""
+    extracted = extract_zip_entries_safe(zip_bytes)
+    stage_att_dir.mkdir(parents=True, exist_ok=True)
+    files_meta: list[dict] = []
+    for item in extracted["entries"]:
+        fname = item["filename"]
+        md_name = item["md_filename"]
+        raw_bytes = item["data"]
+        extractor, status, body_text = extract_attachment_markdown(fname, raw_bytes)
+        orig_path = stage_att_dir / fname
+        md_path = stage_att_dir / md_name
+        if len(raw_bytes) <= MAX_ATTACHMENT_BYTES:
+            orig_path.write_bytes(raw_bytes)
+            written_orig = orig_path.read_bytes()
+            if len(written_orig) != len(raw_bytes) or digest(written_orig) != item["sha256"]:
+                raise RuntimeError(f"staged original attachment verification failed: {fname}")
+        fm = "\n".join([
+            "---",
+            f"원본파일: {format_yaml_value(fname)}",
+            f"원본_sha256: {format_yaml_value(item['sha256'])}",
+            f"파일크기: {len(raw_bytes)}",
+            f"추출방식: {format_yaml_value(extractor)}",
+            f"추출상태: {format_yaml_value(status)}",
+            f"원문_자치법규: {format_yaml_value(doc['name'])}",
+            f"elis_alr_no: {format_yaml_value(doc['id'])}",
+            f"elis_hist_no: {format_yaml_value(doc['version'])}",
+            "---",
+        ])
+        md_bytes = f"{fm}\n\n# {Path(fname).stem}\n\n{body_text.strip()}\n".encode("utf-8")
+        md_path.write_bytes(md_bytes)
+        md_sha = digest(md_bytes)
+        if digest(md_path.read_bytes()) != md_sha:
+            raise RuntimeError(f"staged markdown attachment verification failed: {md_name}")
+        meta_entry: dict = {
+            "filename": fname,
+            "entry_id": item["entry_id"],
+            "zip_original_name": item["zip_original_name"],
+            "original_path": f"{repo_rel_att_dir}/{fname}" if len(raw_bytes) <= MAX_ATTACHMENT_BYTES else None,
+            "markdown_path": f"{repo_rel_att_dir}/{md_name}",
+            "markdown_sha256": md_sha,
+            "size": len(raw_bytes),
+            "sha256": item["sha256"],
+            "detected_format": detect_attachment_format(fname, raw_bytes),
+            "extractor": extractor,
+            "status": status,
+            "source_alr_no": str(doc["id"]),
+            "source_hist_no": str(doc["version"]),
+            "source_raw_sha256": doc["sha256"],
+        }
+        if item["name_collision_resolved"]:
+            meta_entry["name_collision_resolved"] = True
+            meta_entry["collision_reasons"] = item["collision_reasons"]
+        files_meta.append(meta_entry)
+    return files_meta, extracted
+
+
 def _sync_doc_attachments(
     repo_dir: Path,
     git_bin: str,
     doc: dict,
     zip_bytes: bytes | None,
 ) -> list[dict]:
+    """Atomically replace a document's ``별표/`` directory only after full staging."""
     doc_dir = (repo_dir / doc["path"]).parent
     att_dir = doc_dir / "별표"
-    if att_dir.exists():
-        att_rel = att_dir.relative_to(repo_dir).as_posix()
-        subprocess.run([git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", att_rel], cwd=repo_dir, check=True)
-        shutil.rmtree(att_dir, ignore_errors=True)
-    if not zip_bytes:
-        return []
-    att_dir.mkdir(parents=True, exist_ok=True)
-    used_names: dict[str, int] = {}
-    used_md: set[str] = set()
-    files_meta: list[dict] = []
-    with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            raw_bytes = zf.read(info.filename)
-            dec = _decode_zip_filename(info)
-            cnt = used_names.get(dec, 0)
-            used_names[dec] = cnt + 1
-            p = Path(dec)
-            fname = dec if cnt == 0 else f"{p.stem}_{cnt + 1}{p.suffix}"
-            md_name = f"{Path(fname).stem}.md"
-            if md_name in used_md:
-                md_name = f"{Path(fname).stem}_{p.suffix.lstrip('.').lower() or 'file'}.md"
-            used_md.add(md_name)
-            extractor, status, body_text = extract_attachment_markdown(fname, raw_bytes)
-            orig_path = att_dir / fname
-            md_path = att_dir / md_name
-            if len(raw_bytes) <= MAX_ATTACHMENT_BYTES:
-                orig_path.write_bytes(raw_bytes)
-            fm = "\n".join([
-                "---",
-                f"원본파일: {format_yaml_value(fname)}",
-                f"원본_sha256: {format_yaml_value(digest(raw_bytes))}",
-                f"파일크기: {len(raw_bytes)}",
-                f"추출방식: {format_yaml_value(extractor)}",
-                f"추출상태: {format_yaml_value(status)}",
-                f"원문_자치법규: {format_yaml_value(doc['name'])}",
-                f"elis_alr_no: {format_yaml_value(doc['id'])}",
-                f"elis_hist_no: {format_yaml_value(doc['version'])}",
-                "---",
-            ])
-            md_bytes = f"{fm}\n\n# {Path(fname).stem}\n\n{body_text.strip()}\n".encode("utf-8")
-            md_path.write_bytes(md_bytes)
-            files_meta.append({
-                "filename": fname,
-                "original_path": orig_path.relative_to(repo_dir).as_posix() if len(raw_bytes) <= MAX_ATTACHMENT_BYTES else None,
-                "markdown_path": md_path.relative_to(repo_dir).as_posix(),
-                "markdown_sha256": digest(md_bytes),
-                "size": len(raw_bytes),
-                "sha256": digest(raw_bytes),
-                "detected_format": detect_attachment_format(fname, raw_bytes),
-                "extractor": extractor,
-                "status": status,
-                "source_alr_no": str(doc["id"]),
-                "source_hist_no": str(doc["version"]),
-                "source_raw_sha256": doc["sha256"],
-            })
     att_rel = att_dir.relative_to(repo_dir).as_posix()
+    if not zip_bytes:
+        if att_dir.exists():
+            subprocess.run([git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", att_rel], cwd=repo_dir, check=True)
+            shutil.rmtree(att_dir, ignore_errors=True)
+        return []
+    with tempfile.TemporaryDirectory() as td:
+        stage_dir = Path(td) / "별표"
+        files_meta, _ = _stage_doc_attachments(stage_dir, att_rel, doc, zip_bytes)
+        if att_dir.exists():
+            subprocess.run([git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", att_rel], cwd=repo_dir, check=True)
+            shutil.rmtree(att_dir, ignore_errors=True)
+        shutil.copytree(stage_dir, att_dir, dirs_exist_ok=True)
+    _verify_written_attachments(repo_dir, files_meta)
     run_git(git_bin, ["add", "--", att_rel], cwd=repo_dir)
     return files_meta
 
@@ -1378,14 +1604,68 @@ def _has_operative_section(sections: list[str]) -> bool:
     return any(OPERATIVE_SECTION_RE.match(s) for s in sections)
 
 
-def _has_partial_commencement(doc: dict) -> bool:
-    vt = doc.get("version_text", "")
+def detect_partial_commencement_reasons(doc: dict) -> list[str]:
+    """Identify article-specific or proviso partial commencement clauses (N-04)."""
+    reasons: list[str] = []
+    vt = doc.get("version_text", "") or ""
     if PARTIAL_COMMENCEMENT_RE.search(vt):
-        return True
-    for s in doc.get("sections", []):
-        if s.startswith("## 부칙") and PARTIAL_COMMENCEMENT_RE.search(s):
-            return True
-    return False
+        reasons.append("version_text_explicit_partial")
+    if PARTIAL_PROVISO_RE.search(vt):
+        reasons.append("version_text_proviso_commencement")
+
+    sections = doc.get("sections", []) or []
+    buc_sections = [s for s in sections if s.startswith("## 부칙")]
+    target_bucs: list[str] = []
+    if buc_sections:
+        target_bucs.append(buc_sections[-1])
+        cur_num = str(doc.get("number") or "").strip()
+        cur_prom = str(doc.get("promulgated") or "").strip()
+        for s in buc_sections[:-1]:
+            head = s.splitlines()[0]
+            if (cur_num and f"제{cur_num}호" in head) or (cur_prom and cur_prom.replace("-", ".") in head):
+                target_bucs.append(s)
+
+    for s in target_bucs:
+        if PARTIAL_COMMENCEMENT_RE.search(s):
+            reasons.append("explicit_partial_commencement")
+        if PARTIAL_PROVISO_RE.search(s):
+            reasons.append("proviso_separate_commencement")
+        stripped = LEADING_COMMENCEMENT_HEAD_RE.sub("", s)
+        if PARTIAL_PROVISION_SPECIFIC_RE.search(stripped):
+            reasons.append("provision_specific_commencement")
+        sentences = [m.group(0).strip() for m in COMMENCEMENT_SENTENCE_RE.finditer(s)]
+        if len(sentences) >= 2:
+            date_exprs = {
+                re.sub(r"\s+", "", dm.group(0))
+                for sent in sentences
+                for dm in COMMENCEMENT_DATE_EXPR_RE.finditer(sent)
+            }
+            if len(date_exprs) >= 2:
+                reasons.append("multiple_distinct_commencement_dates")
+    return sorted(set(reasons))
+
+
+def _has_partial_commencement(doc: dict) -> bool:
+    return bool(detect_partial_commencement_reasons(doc))
+
+
+def evaluate_version_eligibility(
+    parsed: dict,
+    meta: dict | None,
+    as_of: str,
+) -> tuple[str, str | None]:
+    """Unified version eligibility gate shared by new, newer, earlier, and same-histNo paths (N-03)."""
+    eff = parsed["effective"] if "effective" in parsed else (meta.get("effective") if meta else None)
+    prom = parsed["promulgated"] if "promulgated" in parsed else (meta.get("promulgated") if meta else None)
+    if not (_is_valid_iso(eff) and _is_valid_iso(prom)):
+        return "hold", "missing_effective_or_promulgated"
+    if (meta and meta.get("repealed")) or parsed.get("status") == "폐지":
+        return "hold", "active_list_conflicts_with_repealed_body"
+    if eff > as_of or prom > as_of:
+        return "future", "effective_or_promulgated_in_future"
+    if _has_partial_commencement(parsed):
+        return "hold", "partial_commencement_ambiguous"
+    return "active", None
 
 
 def _has_repeal_evidence(rep_doc: dict, rep_meta: dict) -> bool:
@@ -1416,6 +1696,7 @@ def plan_sync_changes(
     verify_hashes: bool = False,
     repealed_map: dict[str, dict] | None = None,
     limit: int | None = None,
+    repo_dir: Path | None = None,
 ) -> dict:
     """Compare ELIS active rows against index.json with strict HOLD safety gates."""
     docs_by_id = {str(d["id"]): d for d in index_data.get("documents", [])}
@@ -1461,6 +1742,7 @@ def plan_sync_changes(
             cur_ver = str(existing["version"])
             try:
                 raw, info = get_version(doc_id, cur_ver)
+                _t_cur, meta_cur, _b_cur, _h_cur = extract_details(raw, doc_id)
                 parsed = parse_elis_document(raw, row, info, cur_ver, as_of, is_current=True)
             except Exception as exc:
                 holds.append({
@@ -1472,20 +1754,42 @@ def plan_sync_changes(
                 })
                 continue
 
-            # Compare rendered legal Markdown (ignoring volatile CSRF tokens in raw HTML).
-            rendered_same_meta = render_markdown(
-                {
-                    **parsed,
-                    "as_of": index_data.get("as_of", as_of),
-                    "sha256": existing.get("sha256"),
-                    "history_count": existing.get("history_count", parsed["history_count"]),
-                }
-            ).encode("utf-8")
-            prev_md_sha = existing.get("markdown_sha256")
-            if prev_md_sha:
-                html_changed = digest(rendered_same_meta) != prev_md_sha
+            # N-03: Unified eligibility gate BEFORE comparing hashes or promoting correction.
+            v_status, v_reason = evaluate_version_eligibility(parsed, meta_cur, as_of)
+            if v_status != "active":
+                holds.append({
+                    "id": doc_id,
+                    "version": cur_ver,
+                    "name": parsed.get("name") or existing["name"],
+                    "reason": v_reason or "version_not_eligible",
+                    "effective": parsed.get("effective"),
+                    "promulgated": parsed.get("promulgated"),
+                })
+                continue
+
+            # N-06: Compare substantive content hash (immune to global as_of & CSRF tokens).
+            new_sub_sha = compute_substantive_content_hash(parsed)
+            prev_sub_sha = existing.get("substantive_sha256")
+            if prev_sub_sha:
+                html_changed = new_sub_sha != prev_sub_sha
+            elif repo_dir is not None and (Path(repo_dir) / existing["path"]).is_file():
+                prev_disk_md = (Path(repo_dir) / existing["path"]).read_text(encoding="utf-8")
+                html_changed = new_sub_sha != compute_substantive_hash_from_markdown(prev_disk_md)
             else:
-                html_changed = info["sha256"] != existing.get("sha256")
+                doc_as_of = existing.get("doc_as_of") or existing.get("as_of") or index_data.get("as_of", as_of)
+                rendered_same_meta = render_markdown(
+                    {
+                        **parsed,
+                        "as_of": doc_as_of,
+                        "sha256": existing.get("sha256"),
+                        "history_count": existing.get("history_count", parsed["history_count"]),
+                    }
+                ).encode("utf-8")
+                prev_md_sha = existing.get("markdown_sha256")
+                if prev_md_sha:
+                    html_changed = digest(rendered_same_meta) != prev_md_sha
+                else:
+                    html_changed = info["sha256"] != existing.get("sha256")
             has_att_section = "## 별표·서식" in render_markdown(parsed)
             zip_bytes: bytes | None = None
             att_changed = False
@@ -1617,16 +1921,19 @@ def plan_sync_changes(
             unchanged += 1
             continue
 
-        # Parse resolved version & verify no partial-commencement ambiguity
+        # Parse resolved version & run unified N-03 eligibility gate
         resolved_parsed = parse_elis_document(
             raw, row, info, resolved_ver, as_of, is_current=True
         )
-        if _has_partial_commencement(resolved_parsed):
+        rv_status, rv_reason = evaluate_version_eligibility(resolved_parsed, meta, as_of)
+        if rv_status != "active":
             holds.append({
                 "id": doc_id,
                 "version": resolved_ver,
                 "name": resolved_parsed["name"],
-                "reason": "partial_commencement_ambiguous",
+                "reason": rv_reason or "version_not_eligible",
+                "effective": resolved_parsed.get("effective"),
+                "promulgated": resolved_parsed.get("promulgated"),
             })
             continue
 
@@ -1968,34 +2275,24 @@ def apply_sync_commits(
         return result
 
     git_bin = git_bin or resolve_git_bin()
-    repo_dir = Path(repo_dir)
+    repo_dir = Path(repo_dir).resolve()
+
+    # N-02 pre-flight: refuse to mutate a dirty repository.
+    dirty_out = run_git(git_bin, ["status", "--porcelain"], cwd=repo_dir).stdout.strip()
+    if dirty_out:
+        raise RuntimeError(f"working tree is dirty; refusing apply: {dirty_out.splitlines()[0]}")
+    orig_head = run_git(git_bin, ["rev-parse", "HEAD"], cwd=repo_dir).stdout.strip()
+
     docs_by_id = {str(d["id"]): dict(d) for d in index_data.get("documents", [])}
     active_id_by_path = {d["path"]: str(d["id"]) for d in docs_by_id.values()}
     total_renames = int(index_data.get("total_renames", 0))
     institution = index_data.get("institution", "경기도 성남시")
 
     all_updates = _order_events(new_versions) + corrections
+    effective_updates: list[dict] = []
     for doc in all_updates:
         doc_id = str(doc["id"])
-        is_corr = bool(doc.get("_is_correction"))
-        rev_kind = doc.get("_revision_kind") or (
-            "content_correction" if is_corr else "enactment_or_amendment"
-        )
-        new_path = doc_relpath(doc)
-        occupant = active_id_by_path.get(new_path)
-        if occupant is not None and occupant != doc_id:
-            raise ValueError(f"sync path collision at {new_path}: {occupant} vs {doc_id}")
-
-        existing = docs_by_id.get(doc_id)
-        old_path = existing["path"] if existing is not None else None
-        old_file = (repo_dir / old_path) if old_path else None
-        old_att_dir = (old_file.parent / "별표") if old_file else None
-        previous_path: str | None = None
-        is_rename = bool(old_path is not None and old_path != new_path)
-
-        # R-06: Write & verify NEW files BEFORE removing OLD files!
-        att_state = doc.get("_attachment_fetch_state", "no_attachment")
-        if att_state == "failed":
+        if doc.get("_attachment_fetch_state", "no_attachment") == "failed":
             holds.append({
                 "id": doc_id,
                 "version": doc["version"],
@@ -2005,371 +2302,540 @@ def apply_sync_commits(
             result["holds"].append(holds[-1])
             result["holds_count"] = len(holds)
             continue
+        effective_updates.append(doc)
 
-        target = repo_dir / new_path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        md_text = render_markdown(doc)
-        md_bytes = md_text.encode("utf-8")
-        md_sha = digest(md_bytes)
-        target.write_bytes(md_bytes)
-        run_git(git_bin, ["add", "--", new_path], cwd=repo_dir)
-
-        zip_bytes = doc.get("_zip_bytes")
-        att_meta = list(existing.get("attachments", [])) if existing else []
-        zip_sha = existing.get("attachments_zip_sha256") if existing else None
-        att_manifest_sha = existing.get("attachment_manifest_sha256") if existing else None
-
-        if zip_bytes is not None:
-            att_meta = _sync_doc_attachments(repo_dir, git_bin, {**doc, "path": new_path}, zip_bytes)
-            _verify_written_attachments(repo_dir, att_meta)
-            zip_sha = digest(zip_bytes)
-            att_manifest_sha = compute_attachment_manifest(att_meta)
-            att_status = "partial" if any(a["status"] != "ok" for a in att_meta) else "available"
-        elif "## 별표·서식" not in md_text:
-            att_dir = target.parent / "별표"
-            if att_dir.exists():
-                att_rel = att_dir.relative_to(repo_dir).as_posix()
-                subprocess.run(
-                    [git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", att_rel],
-                    cwd=repo_dir,
-                    check=True,
-                )
-                shutil.rmtree(att_dir, ignore_errors=True)
-            att_meta = []
-            zip_sha = None
-            att_manifest_sha = None
-            att_status = "no_attachment"
-        elif is_rename and old_att_dir and old_att_dir.exists():
-            # Preserve existing attachments across rename with rewritten paths
-            dest_att_dir = target.parent / "별표"
-            shutil.copytree(old_att_dir, dest_att_dir, dirs_exist_ok=True)
-            rewritten = []
-            for a in att_meta:
-                na = dict(a)
-                if a.get("original_path"):
-                    na["original_path"] = (dest_att_dir / Path(a["original_path"]).name).relative_to(repo_dir).as_posix()
-                if a.get("markdown_path"):
-                    na["markdown_path"] = (dest_att_dir / Path(a["markdown_path"]).name).relative_to(repo_dir).as_posix()
-                rewritten.append(na)
-            _verify_written_attachments(repo_dir, rewritten)
-            run_git(git_bin, ["add", "--", dest_att_dir.relative_to(repo_dir).as_posix()], cwd=repo_dir)
-            att_meta = rewritten
-            att_manifest_sha = compute_attachment_manifest(att_meta)
-            att_status = "partial" if any(a["status"] != "ok" for a in att_meta) else "available"
-        else:
-            att_status = (
-                "no_attachment"
-                if not att_meta
-                else ("partial" if any(a["status"] != "ok" for a in att_meta) else "available")
-            )
-
-        # Now safely remove OLD path & old 별표/ after new files passed verification.
-        if is_rename and old_path and old_file:
-            run_git(git_bin, ["rm", "--quiet", "--", old_path], cwd=repo_dir)
-            if old_att_dir and old_att_dir.exists():
-                old_att_rel = old_att_dir.relative_to(repo_dir).as_posix()
-                subprocess.run(
-                    [git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", old_att_rel],
-                    cwd=repo_dir,
-                    check=True,
-                )
-                shutil.rmtree(old_att_dir, ignore_errors=True)
-            _remove_empty_parents(old_file, repo_dir)
-            active_id_by_path.pop(old_path, None)
-            previous_path = old_path
-            total_renames += 1
-            result["renames_count"] += 1
-
-        commit_doc = dict(doc)
-        if is_corr:
-            commit_doc["change"] = "첨부갱신" if rev_kind == "attachment_correction" else "원문정정"
-        _commit_with_date(
-            git_bin,
-            repo_dir,
-            _format_commit_message(commit_doc, previous_path=previous_path),
-            as_of if is_corr else (doc["promulgated"] or doc.get("_sort_date") or as_of),
-        )
-
-        # R-05: ALWAYS append immutable revision record so current == versions[-1].
-        active_id_by_path[new_path] = doc_id
-        prev_versions = list(existing.get("versions", [])) if existing else []
-        prev_raw_sha = existing.get("sha256") if existing else None
-        prev_versions.append(
-            {
-                "revision_seq": len(prev_versions) + 1,
-                "revision_kind": rev_kind,
-                "version": doc["version"],
-                "name": doc["name"],
-                "official_kind": doc["official_kind"],
-                "promulgated": doc["promulgated"],
-                "effective": doc["effective"],
-                "number": doc["number"],
-                "change": doc["change"],
-                "status": doc["status"],
-                "sha256": doc["sha256"],
-                "previous_raw_sha256": prev_raw_sha,
-                "markdown_sha256": md_sha,
-                "attachment_manifest_sha256": att_manifest_sha,
-                "attachments_zip_sha256": zip_sha,
-                "source_url": doc["source_url"],
-                "path": new_path,
-                "previous_path": previous_path,
-            }
-        )
-        new_entry = {
-            "id": doc_id,
-            "version": doc["version"],
-            "name": doc["name"],
-            "official_kind": doc["official_kind"],
-            "department": doc["department"],
-            "promulgated": doc["promulgated"],
-            "effective": doc["effective"],
-            "number": doc["number"],
-            "change": doc["change"],
-            "status": doc["status"],
-            "history_count": doc["history_count"],
-            "exported_versions": len(prev_versions),
-            "sha256": doc["sha256"],
-            "markdown_sha256": md_sha,
-            "attachment_status": att_status,
-            "attachment_manifest_sha256": att_manifest_sha,
-            "source_url": doc["source_url"],
-            "path": new_path,
-            "versions": prev_versions,
-        }
-        if att_meta:
-            new_entry["attachments"] = att_meta
-        if zip_sha:
-            new_entry["attachments_zip_sha256"] = zip_sha
-        docs_by_id[doc_id] = new_entry
-
-    # R-07: Confirmed repeals move both 본문.md and 별표/, rewrite attachment paths, preserve provenance.
-    repealed_docs = list(index_data.get("repealed_documents", []))
-    repealed_by_id = {str(d["id"]): dict(d) for d in repealed_docs}
-    repealed_total_renames = int(index_data.get("repealed_total_renames", 0))
-
-    for rem in confirmed_repeals:
-        rem_id = str(rem["id"])
-        rem_path = rem["path"]
-        existing_doc = docs_by_id.get(rem_id)
-        old_file = repo_dir / rem_path
-        old_att_dir = old_file.parent / "별표"
-        kind_seg = sanitize_segment(rem["official_kind"])
-        name_seg = sanitize_segment(rem["name"])
-        dest_rel = f"경기도/성남시/폐지/{kind_seg}/{name_seg}/본문.md"
-        if (repo_dir / dest_rel).exists():
-            dest_rel = f"경기도/성남시/폐지/{kind_seg}/{name_seg} ({rem_id})/본문.md"
-        dest_file = repo_dir / dest_rel
-        dest_file.parent.mkdir(parents=True, exist_ok=True)
-
-        rep_doc = rem.get("rep_doc")
-        prev_md = old_file.read_text(encoding="utf-8") if old_file.is_file() else ""
-        merged_from = None
-        if rep_doc is not None and not _has_operative_section(rep_doc["sections"]) and prev_md:
-            body_start = prev_md.find("\n---\n", 4)
-            prev_body = prev_md[body_start + 5 :] if body_start >= 0 else ""
-            prev_body = re.sub(r"^\s*#\s+[^\n]+\n*", "", prev_body)
-            prev_body = re.split(r"\n##\s+별표·서식", prev_body, maxsplit=1)[0].strip()
-            note = (
-                f"> 폐지 전 최종 본문(v{existing_doc['version'] if existing_doc else '?'})을 "
-                f"보존하고, 하단에 폐지 부칙(v{rep_doc['version']})을 병합했습니다."
-            )
-            merged = dict(rep_doc)
-            merged["sections"] = [note, prev_body] + list(rep_doc["sections"]) if prev_body else list(rep_doc["sections"])
-            md_text = render_markdown(merged)
-            merged_from = [
-                {
-                    "role": "last_operative",
-                    "alr_no": rem_id,
-                    "hist_no": existing_doc["version"] if existing_doc else None,
-                    "raw_sha256": existing_doc.get("sha256") if existing_doc else None,
-                    "source_url": existing_doc.get("source_url") if existing_doc else None,
-                },
-                {
-                    "role": "repeal_supplement",
-                    "alr_no": rem_id,
-                    "hist_no": rep_doc["version"],
-                    "raw_sha256": rep_doc["sha256"],
-                    "source_url": rep_doc["source_url"],
-                },
-            ]
-        elif rep_doc is not None:
-            md_text = render_markdown(rep_doc)
-        else:
-            md_text = re.sub(r"(?m)^상태:\s*.*$", "상태: '폐지'", prev_md, count=1)
-
-        md_bytes = md_text.encode("utf-8")
-        md_sha = digest(md_bytes)
-        dest_file.write_bytes(md_bytes)
-        run_git(git_bin, ["add", "--", dest_rel], cwd=repo_dir)
-
-        moved_attachments: list[dict] = []
-        if old_att_dir.exists() and existing_doc and existing_doc.get("attachments"):
-            dest_att_dir = dest_file.parent / "별표"
-            shutil.copytree(old_att_dir, dest_att_dir, dirs_exist_ok=True)
-            for a in existing_doc["attachments"]:
-                na = dict(a)
-                na.setdefault("source_alr_no", rem_id)
-                na.setdefault("source_hist_no", existing_doc["version"])
-                na.setdefault("source_raw_sha256", existing_doc.get("sha256"))
-                if a.get("original_path"):
-                    na["original_path"] = (dest_att_dir / Path(a["original_path"]).name).relative_to(repo_dir).as_posix()
-                if a.get("markdown_path"):
-                    na["markdown_path"] = (dest_att_dir / Path(a["markdown_path"]).name).relative_to(repo_dir).as_posix()
-                moved_attachments.append(na)
-            _verify_written_attachments(repo_dir, moved_attachments)
-            run_git(git_bin, ["add", "--", dest_att_dir.relative_to(repo_dir).as_posix()], cwd=repo_dir)
-            old_att_rel = old_att_dir.relative_to(repo_dir).as_posix()
-            subprocess.run(
-                [git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", old_att_rel],
-                cwd=repo_dir,
-                check=True,
-            )
-            shutil.rmtree(old_att_dir, ignore_errors=True)
-
-        run_git(git_bin, ["rm", "--quiet", "--", rem_path], cwd=repo_dir)
-        _remove_empty_parents(old_file, repo_dir)
-        active_id_by_path.pop(rem_path, None)
-        docs_by_id.pop(rem_id, None)
-
-        if existing_doc is not None:
-            moved_entry = dict(existing_doc)
-            moved_entry["status"] = "폐지"
-            moved_entry["path"] = dest_rel
-            moved_entry["markdown_sha256"] = md_sha
-            if moved_attachments:
-                moved_entry["attachments"] = moved_attachments
-                moved_entry["attachment_manifest_sha256"] = compute_attachment_manifest(moved_attachments)
-                moved_entry["attachment_status"] = (
-                    "partial" if any(a["status"] != "ok" for a in moved_attachments) else "available"
-                )
-            else:
-                moved_entry.pop("attachments", None)
-                moved_entry["attachment_status"] = "no_attachment"
-            if merged_from:
-                moved_entry["merged_from"] = merged_from
-            if rem.get("repeal_basis"):
-                moved_entry["repeal_basis"] = rem["repeal_basis"]
-            vers = list(moved_entry.get("versions", []))
-            if rep_doc is not None:
-                moved_entry["version"] = rep_doc["version"]
-                moved_entry["promulgated"] = rep_doc["promulgated"]
-                moved_entry["effective"] = rep_doc["effective"]
-                moved_entry["number"] = rep_doc["number"]
-                moved_entry["change"] = rep_doc["change"]
-                moved_entry["sha256"] = rep_doc["sha256"]
-                moved_entry["source_url"] = rep_doc["source_url"]
-                vers.append({
-                    "revision_seq": len(vers) + 1,
-                    "revision_kind": "repeal",
-                    "version": rep_doc["version"],
-                    "name": rep_doc["name"],
-                    "official_kind": rep_doc["official_kind"],
-                    "promulgated": rep_doc["promulgated"],
-                    "effective": rep_doc["effective"],
-                    "number": rep_doc["number"],
-                    "change": rep_doc["change"],
-                    "status": "폐지",
-                    "sha256": rep_doc["sha256"],
-                    "previous_raw_sha256": existing_doc.get("sha256"),
-                    "markdown_sha256": md_sha,
-                    "source_url": rep_doc["source_url"],
-                    "path": dest_rel,
-                    "previous_path": rem_path,
-                })
-            moved_entry["versions"] = vers
-            moved_entry["exported_versions"] = len(vers)
-            repealed_by_id[rem_id] = moved_entry
-
-        commit_date = rep_doc["promulgated"] if (rep_doc and rep_doc.get("promulgated")) else as_of
-        msg = "\n".join(
-            [
-                f"폐지/{rem['official_kind']}: {rem['name']} (폐지 확인)",
-                "",
-                f"기준일: {as_of}",
-                f"ELIS ID: {rem_id}",
-                f"이전경로: {rem_path}",
-            ]
-        )
-        _commit_with_date(git_bin, repo_dir, msg, commit_date)
-
-    # Recompute ALL aggregates cleanly from actual entries.
-    entries = sorted(docs_by_id.values(), key=lambda d: (d["path"], str(d["id"])))
-    counts_by_kind = _ordered_kind_counts(Counter(d["official_kind"] for d in entries))
-    ver_counter = Counter()
-    total_versions = 0
-    for d in entries:
-        d["exported_versions"] = len(d.get("versions", []))
-        for v in d.get("versions", []):
-            ver_counter[v["official_kind"]] += 1
-            total_versions += 1
-    version_counts_by_kind = _ordered_kind_counts(ver_counter)
-
-    rep_list = sorted(repealed_by_id.values(), key=lambda d: (d["path"], str(d["id"])))
-    rep_counts = _ordered_kind_counts(Counter(d["official_kind"] for d in rep_list))
-    rep_total_versions = 0
-    for d in rep_list:
-        d["exported_versions"] = len(d.get("versions", []))
-        rep_total_versions += len(d.get("versions", []))
-
-    active_att_summary = recompute_attachments_summary(entries, scope="active_only")
-    repealed_att_summary = recompute_attachments_summary(rep_list, scope="repealed_only")
-    archive_att_summary = _merge_attachment_summaries(active_att_summary, repealed_att_summary)
-
-    updated_index = {
-        "schema_version": SCHEMA_VERSION,
-        "mode": "history",
-        "as_of": as_of,
-        "institution": institution,
-        "jurisdiction": institution,
-        "total_documents": len(entries),
-        "total_versions": total_versions,
-        "total_renames": total_renames,
-        "counts_by_kind": counts_by_kind,
-        "version_counts_by_kind": version_counts_by_kind,
-        "documents": entries,
-        "repealed_documents_count": len(rep_list),
-        "repealed_total_versions": rep_total_versions,
-        "repealed_total_renames": repealed_total_renames,
-        "repealed_counts_by_kind": rep_counts,
-        "repealed_documents": rep_list,
-        "attachments_summary": active_att_summary,
-        "active_attachments_summary": active_att_summary,
-        "repealed_attachments_summary": repealed_att_summary,
-        "archive_attachments_summary": archive_att_summary,
+    # Recompute state_changed in case apply-time holds were added
+    candidate_state_obj = {
         "scheduled_versions": scheduled_versions,
         "unverified_missing": unverified_missing,
         "holds": holds,
     }
-    (repo_dir / "index.json").write_text(
-        json.dumps(updated_index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    (repo_dir / "README.md").write_text(
-        render_history_readme(
-            as_of=as_of,
-            institution=institution,
-            total_documents=len(entries),
-            total_versions=total_versions,
-            total_renames=total_renames,
-            counts_by_kind=counts_by_kind,
-            version_counts_by_kind=version_counts_by_kind,
-            repealed_documents_count=len(rep_list),
-            repealed_total_versions=rep_total_versions,
-            repealed_counts_by_kind=rep_counts,
-            attachments_summary=active_att_summary,
-            archive_attachments_summary=archive_att_summary,
-        ),
-        encoding="utf-8",
-    )
-    run_git(git_bin, ["add", "--", "index.json", "README.md"], cwd=repo_dir)
-    commit_msg = (
-        f"chore: {as_of} 기준 성남시 자치법규 동기화 인덱스 및 README 갱신"
-        if has_content_changes
-        else f"chore: {as_of} 동기화 상태(예정·보류·미확인) 갱신"
-    )
-    _commit_with_date(git_bin, repo_dir, commit_msg, as_of)
-    result["committed"] = True
-    return result
+    state_changed = _canonical_state(candidate_state_obj) != _canonical_state(index_data)
+    result["state_changed"] = state_changed
+    has_content_changes = bool(effective_updates or confirmed_repeals)
+    if not has_content_changes and not state_changed:
+        return result
+
+    # N-02 Phase 1: Stage & verify ALL updates/repeals inside temp dir BEFORE touching repo_dir.
+    staged_root_obj = tempfile.TemporaryDirectory(prefix="snord-stage-")
+    stage_root = Path(staged_root_obj.name)
+    try:
+        staged_updates: list[dict] = []
+        sim_docs_by_id = {k: dict(v) for k, v in docs_by_id.items()}
+        sim_id_by_path = dict(active_id_by_path)
+        for seq, doc in enumerate(effective_updates):
+            doc_id = str(doc["id"])
+            is_corr = bool(doc.get("_is_correction"))
+            rev_kind = doc.get("_revision_kind") or (
+                "content_correction" if is_corr else "enactment_or_amendment"
+            )
+            new_path = doc_relpath(doc)
+            occupant = sim_id_by_path.get(new_path)
+            if occupant is not None and occupant != doc_id:
+                raise ValueError(f"sync path collision at {new_path}: {occupant} vs {doc_id}")
+            existing = sim_docs_by_id.get(doc_id)
+            old_path = existing["path"] if existing is not None else None
+            is_rename = bool(old_path is not None and old_path != new_path)
+
+            md_text = render_markdown(doc)
+            md_bytes = md_text.encode("utf-8")
+            md_sha = digest(md_bytes)
+            sub_sha = compute_substantive_content_hash(doc)
+            s_dir = stage_root / f"upd_{seq:04d}"
+            s_dir.mkdir(parents=True, exist_ok=True)
+            s_md = s_dir / "본문.md"
+            s_md.write_bytes(md_bytes)
+            if digest(s_md.read_bytes()) != md_sha:
+                raise RuntimeError(f"staged body verification failed: {new_path}")
+
+            s_att_dir: Path | None = None
+            att_action = "keep"
+            att_meta = list(existing.get("attachments", [])) if existing else []
+            zip_sha = existing.get("attachments_zip_sha256") if existing else None
+            att_manifest_sha = existing.get("attachment_manifest_sha256") if existing else None
+            att_status = "no_attachment"
+
+            zip_bytes = doc.get("_zip_bytes")
+            new_att_rel = (Path(new_path).parent / "별표").as_posix()
+            if zip_bytes is not None:
+                s_att_dir = s_dir / "별표"
+                att_meta, _ = _stage_doc_attachments(
+                    s_att_dir, new_att_rel, {**doc, "path": new_path}, zip_bytes
+                )
+                zip_sha = digest(zip_bytes)
+                att_manifest_sha = compute_attachment_manifest(att_meta) if att_meta else None
+                att_status = (
+                    "no_attachment"
+                    if not att_meta
+                    else ("partial" if any(a["status"] != "ok" for a in att_meta) else "available")
+                )
+                att_action = "replace"
+            elif "## 별표·서식" not in md_text:
+                att_meta = []
+                zip_sha = None
+                att_manifest_sha = None
+                att_status = "no_attachment"
+                att_action = "clear"
+            elif is_rename and old_path and (repo_dir / old_path).parent.joinpath("별표").exists():
+                old_att_dir = (repo_dir / old_path).parent / "별표"
+                s_att_dir = s_dir / "별표"
+                shutil.copytree(old_att_dir, s_att_dir, dirs_exist_ok=True)
+                rewritten = []
+                for a in att_meta:
+                    na = dict(a)
+                    if a.get("original_path"):
+                        orig_name = Path(a["original_path"]).name
+                        sp = s_att_dir / orig_name
+                        if not sp.is_file() or sp.stat().st_size != int(a["size"]) or digest(sp.read_bytes()) != a["sha256"]:
+                            raise RuntimeError(f"staged rename attachment check failed: {a['original_path']}")
+                        na["original_path"] = f"{new_att_rel}/{orig_name}"
+                    if a.get("markdown_path"):
+                        md_name = Path(a["markdown_path"]).name
+                        if not (s_att_dir / md_name).is_file():
+                            raise RuntimeError(f"staged rename attachment md missing: {a['markdown_path']}")
+                        na["markdown_path"] = f"{new_att_rel}/{md_name}"
+                    rewritten.append(na)
+                att_meta = rewritten
+                att_manifest_sha = compute_attachment_manifest(att_meta) if att_meta else None
+                att_status = (
+                    "no_attachment"
+                    if not att_meta
+                    else ("partial" if any(a["status"] != "ok" for a in att_meta) else "available")
+                )
+                att_action = "replace"
+            else:
+                att_status = (
+                    "no_attachment"
+                    if not att_meta
+                    else ("partial" if any(a["status"] != "ok" for a in att_meta) else "available")
+                )
+
+            staged_updates.append({
+                "doc": doc,
+                "doc_id": doc_id,
+                "is_corr": is_corr,
+                "rev_kind": rev_kind,
+                "old_path": old_path,
+                "new_path": new_path,
+                "is_rename": is_rename,
+                "s_md": s_md,
+                "md_sha": md_sha,
+                "sub_sha": sub_sha,
+                "s_att_dir": s_att_dir,
+                "att_action": att_action,
+                "att_meta": att_meta,
+                "zip_sha": zip_sha,
+                "att_manifest_sha": att_manifest_sha,
+                "att_status": att_status,
+            })
+            if old_path and is_rename:
+                sim_id_by_path.pop(old_path, None)
+            sim_id_by_path[new_path] = doc_id
+            sim_docs_by_id[doc_id] = {
+                **(existing or {}),
+                "id": doc_id,
+                "version": doc["version"],
+                "path": new_path,
+                "attachments": att_meta,
+            }
+
+        # N-02 Phase 2: Transactional apply with guaranteed rollback on ANY failure.
+        try:
+            for item in staged_updates:
+                doc = item["doc"]
+                doc_id = item["doc_id"]
+                is_corr = item["is_corr"]
+                rev_kind = item["rev_kind"]
+                old_path = item["old_path"]
+                new_path = item["new_path"]
+                is_rename = item["is_rename"]
+                existing = docs_by_id.get(doc_id)
+                old_file = (repo_dir / old_path) if old_path else None
+                old_att_dir = (old_file.parent / "별표") if old_file else None
+                previous_path: str | None = None
+
+                target = repo_dir / new_path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(item["s_md"], target)
+                run_git(git_bin, ["add", "--", new_path], cwd=repo_dir)
+
+                att_dir = target.parent / "별표"
+                att_rel = att_dir.relative_to(repo_dir).as_posix()
+                if item["att_action"] == "replace" and item["s_att_dir"] is not None:
+                    if att_dir.exists():
+                        subprocess.run(
+                            [git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", att_rel],
+                            cwd=repo_dir,
+                            check=True,
+                        )
+                        shutil.rmtree(att_dir, ignore_errors=True)
+                    shutil.copytree(item["s_att_dir"], att_dir, dirs_exist_ok=True)
+                    _verify_written_attachments(repo_dir, item["att_meta"])
+                    run_git(git_bin, ["add", "--", att_rel], cwd=repo_dir)
+                elif item["att_action"] == "clear" and att_dir.exists():
+                    subprocess.run(
+                        [git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", att_rel],
+                        cwd=repo_dir,
+                        check=True,
+                    )
+                    shutil.rmtree(att_dir, ignore_errors=True)
+
+                if is_rename and old_path and old_file:
+                    run_git(git_bin, ["rm", "--quiet", "--", old_path], cwd=repo_dir)
+                    if old_att_dir and old_att_dir.exists():
+                        old_att_rel = old_att_dir.relative_to(repo_dir).as_posix()
+                        subprocess.run(
+                            [git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", old_att_rel],
+                            cwd=repo_dir,
+                            check=True,
+                        )
+                        shutil.rmtree(old_att_dir, ignore_errors=True)
+                    _remove_empty_parents(old_file, repo_dir)
+                    active_id_by_path.pop(old_path, None)
+                    previous_path = old_path
+                    total_renames += 1
+                    result["renames_count"] += 1
+
+                commit_doc = dict(doc)
+                if is_corr:
+                    commit_doc["change"] = "첨부갱신" if rev_kind == "attachment_correction" else "원문정정"
+                _commit_with_date(
+                    git_bin,
+                    repo_dir,
+                    _format_commit_message(commit_doc, previous_path=previous_path),
+                    as_of if is_corr else (doc["promulgated"] or doc.get("_sort_date") or as_of),
+                )
+
+                active_id_by_path[new_path] = doc_id
+                prev_versions = list(existing.get("versions", [])) if existing else []
+                prev_raw_sha = existing.get("sha256") if existing else None
+                prev_versions.append(
+                    {
+                        "revision_seq": len(prev_versions) + 1,
+                        "revision_kind": rev_kind,
+                        "version": doc["version"],
+                        "name": doc["name"],
+                        "official_kind": doc["official_kind"],
+                        "promulgated": doc["promulgated"],
+                        "effective": doc["effective"],
+                        "number": doc["number"],
+                        "change": doc["change"],
+                        "status": doc["status"],
+                        "sha256": doc["sha256"],
+                        "previous_raw_sha256": prev_raw_sha,
+                        "markdown_sha256": item["md_sha"],
+                        "substantive_sha256": item["sub_sha"],
+                        "attachment_manifest_sha256": item["att_manifest_sha"],
+                        "attachments_zip_sha256": item["zip_sha"],
+                        "source_url": doc["source_url"],
+                        "path": new_path,
+                        "previous_path": previous_path,
+                    }
+                )
+                new_entry = {
+                    "id": doc_id,
+                    "version": doc["version"],
+                    "name": doc["name"],
+                    "official_kind": doc["official_kind"],
+                    "department": doc["department"],
+                    "promulgated": doc["promulgated"],
+                    "effective": doc["effective"],
+                    "number": doc["number"],
+                    "change": doc["change"],
+                    "status": doc["status"],
+                    "doc_as_of": doc.get("as_of") or as_of,
+                    "history_count": doc["history_count"],
+                    "exported_versions": len(prev_versions),
+                    "sha256": doc["sha256"],
+                    "markdown_sha256": item["md_sha"],
+                    "substantive_sha256": item["sub_sha"],
+                    "attachment_status": item["att_status"],
+                    "attachment_manifest_sha256": item["att_manifest_sha"],
+                    "source_url": doc["source_url"],
+                    "path": new_path,
+                    "versions": prev_versions,
+                }
+                if item["att_meta"]:
+                    new_entry["attachments"] = item["att_meta"]
+                if item["zip_sha"]:
+                    new_entry["attachments_zip_sha256"] = item["zip_sha"]
+                docs_by_id[doc_id] = new_entry
+
+            # R-07: Confirmed repeals move both 본문.md and 별표/, rewrite attachment paths, preserve provenance.
+            repealed_docs = list(index_data.get("repealed_documents", []))
+            repealed_by_id = {str(d["id"]): dict(d) for d in repealed_docs}
+            repealed_total_renames = int(index_data.get("repealed_total_renames", 0))
+
+            for rem in confirmed_repeals:
+                rem_id = str(rem["id"])
+                rem_path = rem["path"]
+                existing_doc = docs_by_id.get(rem_id)
+                old_file = repo_dir / rem_path
+                old_att_dir = old_file.parent / "별표"
+                kind_seg = sanitize_segment(rem["official_kind"])
+                name_seg = sanitize_segment(rem["name"])
+                dest_rel = f"경기도/성남시/폐지/{kind_seg}/{name_seg}/본문.md"
+                if (repo_dir / dest_rel).exists():
+                    dest_rel = f"경기도/성남시/폐지/{kind_seg}/{name_seg} ({rem_id})/본문.md"
+                dest_file = repo_dir / dest_rel
+                dest_file.parent.mkdir(parents=True, exist_ok=True)
+
+                rep_doc = rem.get("rep_doc")
+                prev_md = old_file.read_text(encoding="utf-8") if old_file.is_file() else ""
+                merged_from = None
+                if rep_doc is not None and not _has_operative_section(rep_doc["sections"]) and prev_md:
+                    body_start = prev_md.find("\n---\n", 4)
+                    prev_body = prev_md[body_start + 5 :] if body_start >= 0 else ""
+                    prev_body = re.sub(r"^\s*#\s+[^\n]+\n*", "", prev_body)
+                    prev_body = re.split(r"\n##\s+별표·서식", prev_body, maxsplit=1)[0].strip()
+                    note = (
+                        f"> 폐지 전 최종 본문(v{existing_doc['version'] if existing_doc else '?'})을 "
+                        f"보존하고, 하단에 폐지 부칙(v{rep_doc['version']})을 병합했습니다."
+                    )
+                    merged = dict(rep_doc)
+                    merged["sections"] = [note, prev_body] + list(rep_doc["sections"]) if prev_body else list(rep_doc["sections"])
+                    md_text = render_markdown(merged)
+                    merged_from = [
+                        {
+                            "role": "last_operative",
+                            "alr_no": rem_id,
+                            "hist_no": existing_doc["version"] if existing_doc else None,
+                            "raw_sha256": existing_doc.get("sha256") if existing_doc else None,
+                            "source_url": existing_doc.get("source_url") if existing_doc else None,
+                        },
+                        {
+                            "role": "repeal_supplement",
+                            "alr_no": rem_id,
+                            "hist_no": rep_doc["version"],
+                            "raw_sha256": rep_doc["sha256"],
+                            "source_url": rep_doc["source_url"],
+                        },
+                    ]
+                elif rep_doc is not None:
+                    md_text = render_markdown(rep_doc)
+                else:
+                    md_text = re.sub(r"(?m)^상태:\s*.*$", "상태: '폐지'", prev_md, count=1)
+
+                md_bytes = md_text.encode("utf-8")
+                md_sha = digest(md_bytes)
+                sub_sha = compute_substantive_hash_from_markdown(md_text)
+                dest_file.write_bytes(md_bytes)
+                run_git(git_bin, ["add", "--", dest_rel], cwd=repo_dir)
+
+                moved_attachments: list[dict] = []
+                if old_att_dir.exists() and existing_doc and existing_doc.get("attachments"):
+                    dest_att_dir = dest_file.parent / "별표"
+                    shutil.copytree(old_att_dir, dest_att_dir, dirs_exist_ok=True)
+                    for a in existing_doc["attachments"]:
+                        na = dict(a)
+                        na.setdefault("source_alr_no", rem_id)
+                        na.setdefault("source_hist_no", existing_doc["version"])
+                        na.setdefault("source_raw_sha256", existing_doc.get("sha256"))
+                        if a.get("original_path"):
+                            na["original_path"] = (dest_att_dir / Path(a["original_path"]).name).relative_to(repo_dir).as_posix()
+                        if a.get("markdown_path"):
+                            na["markdown_path"] = (dest_att_dir / Path(a["markdown_path"]).name).relative_to(repo_dir).as_posix()
+                        moved_attachments.append(na)
+                    _verify_written_attachments(repo_dir, moved_attachments)
+                    run_git(git_bin, ["add", "--", dest_att_dir.relative_to(repo_dir).as_posix()], cwd=repo_dir)
+                    old_att_rel = old_att_dir.relative_to(repo_dir).as_posix()
+                    subprocess.run(
+                        [git_bin, "rm", "-rf", "--quiet", "--ignore-unmatch", "--", old_att_rel],
+                        cwd=repo_dir,
+                        check=True,
+                    )
+                    shutil.rmtree(old_att_dir, ignore_errors=True)
+
+                run_git(git_bin, ["rm", "--quiet", "--", rem_path], cwd=repo_dir)
+                _remove_empty_parents(old_file, repo_dir)
+                active_id_by_path.pop(rem_path, None)
+                docs_by_id.pop(rem_id, None)
+
+                if existing_doc is not None:
+                    moved_entry = dict(existing_doc)
+                    moved_entry["status"] = "폐지"
+                    moved_entry["path"] = dest_rel
+                    moved_entry["markdown_sha256"] = md_sha
+                    moved_entry["substantive_sha256"] = sub_sha
+                    moved_entry["doc_as_of"] = (rep_doc.get("as_of") if rep_doc else None) or as_of
+                    if moved_attachments:
+                        moved_entry["attachments"] = moved_attachments
+                        moved_entry["attachment_manifest_sha256"] = compute_attachment_manifest(moved_attachments)
+                        moved_entry["attachment_status"] = (
+                            "partial" if any(a["status"] != "ok" for a in moved_attachments) else "available"
+                        )
+                    else:
+                        moved_entry.pop("attachments", None)
+                        moved_entry["attachment_status"] = "uncollected_or_unverified"
+                    if merged_from:
+                        moved_entry["merged_from"] = merged_from
+                    if rem.get("repeal_basis"):
+                        moved_entry["repeal_basis"] = rem["repeal_basis"]
+                    vers = list(moved_entry.get("versions", []))
+                    if rep_doc is not None:
+                        moved_entry["version"] = rep_doc["version"]
+                        moved_entry["promulgated"] = rep_doc["promulgated"]
+                        moved_entry["effective"] = rep_doc["effective"]
+                        moved_entry["number"] = rep_doc["number"]
+                        moved_entry["change"] = rep_doc["change"]
+                        moved_entry["sha256"] = rep_doc["sha256"]
+                        moved_entry["source_url"] = rep_doc["source_url"]
+                        vers.append({
+                            "revision_seq": len(vers) + 1,
+                            "revision_kind": "repeal",
+                            "version": rep_doc["version"],
+                            "name": rep_doc["name"],
+                            "official_kind": rep_doc["official_kind"],
+                            "promulgated": rep_doc["promulgated"],
+                            "effective": rep_doc["effective"],
+                            "number": rep_doc["number"],
+                            "change": rep_doc["change"],
+                            "status": "폐지",
+                            "sha256": rep_doc["sha256"],
+                            "previous_raw_sha256": existing_doc.get("sha256"),
+                            "markdown_sha256": md_sha,
+                            "substantive_sha256": sub_sha,
+                            "source_url": rep_doc["source_url"],
+                            "path": dest_rel,
+                            "previous_path": rem_path,
+                        })
+                    moved_entry["versions"] = vers
+                    moved_entry["exported_versions"] = len(vers)
+                    repealed_by_id[rem_id] = moved_entry
+
+                commit_date = rep_doc["promulgated"] if (rep_doc and rep_doc.get("promulgated")) else as_of
+                msg = "\n".join(
+                    [
+                        f"폐지/{rem['official_kind']}: {rem['name']} (폐지 확인)",
+                        "",
+                        f"기준일: {as_of}",
+                        f"ELIS ID: {rem_id}",
+                        f"이전경로: {rem_path}",
+                    ]
+                )
+                _commit_with_date(git_bin, repo_dir, msg, commit_date)
+
+            # Recompute ALL aggregates cleanly from actual entries.
+            entries = sorted(docs_by_id.values(), key=lambda d: (d["path"], str(d["id"])))
+            counts_by_kind = _ordered_kind_counts(Counter(d["official_kind"] for d in entries))
+            ver_counter = Counter()
+            total_versions = 0
+            computed_active_renames = 0
+            for d in entries:
+                d["exported_versions"] = len(d.get("versions", []))
+                for v in d.get("versions", []):
+                    ver_counter[v["official_kind"]] += 1
+                    total_versions += 1
+                    if v.get("previous_path"):
+                        computed_active_renames += 1
+            total_renames = computed_active_renames
+            version_counts_by_kind = _ordered_kind_counts(ver_counter)
+
+            rep_list = sorted(repealed_by_id.values(), key=lambda d: (d["path"], str(d["id"])))
+            rep_counts = _ordered_kind_counts(Counter(d["official_kind"] for d in rep_list))
+            rep_total_versions = 0
+            computed_rep_renames = 0
+            for d in rep_list:
+                d["exported_versions"] = len(d.get("versions", []))
+                for v in d.get("versions", []):
+                    rep_total_versions += 1
+                    if v.get("previous_path"):
+                        computed_rep_renames += 1
+            repealed_total_renames = computed_rep_renames
+
+            active_att_summary = recompute_attachments_summary(entries, scope="active_only")
+            repealed_att_summary = recompute_attachments_summary(rep_list, scope="repealed_only")
+            archive_att_summary = _merge_attachment_summaries(active_att_summary, repealed_att_summary)
+
+            # N-06: Preserve data as_of on state-only updates without touching untouched documents.
+            final_as_of = as_of if has_content_changes else index_data.get("as_of", as_of)
+            state_history = list(index_data.get("state_history", []))
+            if state_changed:
+                state_history.append(
+                    {
+                        "observed_as_of": as_of,
+                        "scheduled_count": len(scheduled_versions),
+                        "unverified_missing_count": len(unverified_missing),
+                        "holds_count": len(holds),
+                        "kind": "content_and_state" if has_content_changes else "state_only",
+                    }
+                )
+
+            updated_index = {
+                "schema_version": SCHEMA_VERSION,
+                "mode": "history",
+                "as_of": final_as_of,
+                "institution": institution,
+                "jurisdiction": institution,
+                "total_documents": len(entries),
+                "total_versions": total_versions,
+                "total_renames": total_renames,
+                "counts_by_kind": counts_by_kind,
+                "version_counts_by_kind": version_counts_by_kind,
+                "documents": entries,
+                "repealed_documents_count": len(rep_list),
+                "repealed_total_versions": rep_total_versions,
+                "repealed_total_renames": repealed_total_renames,
+                "repealed_counts_by_kind": rep_counts,
+                "repealed_documents": rep_list,
+                "attachments_summary": active_att_summary,
+                "active_attachments_summary": active_att_summary,
+                "repealed_attachments_summary": repealed_att_summary,
+                "archive_attachments_summary": archive_att_summary,
+                "scheduled_versions": scheduled_versions,
+                "unverified_missing": unverified_missing,
+                "holds": holds,
+            }
+            if state_changed or state_history:
+                updated_index["state_observed_as_of"] = as_of
+                updated_index["state_history"] = state_history
+            if "provenance_semantics" in index_data:
+                updated_index["provenance_semantics"] = index_data["provenance_semantics"]
+
+            (repo_dir / "index.json").write_text(
+                json.dumps(updated_index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+            (repo_dir / "README.md").write_text(
+                render_history_readme(
+                    as_of=final_as_of,
+                    institution=institution,
+                    total_documents=len(entries),
+                    total_versions=total_versions,
+                    total_renames=total_renames,
+                    counts_by_kind=counts_by_kind,
+                    version_counts_by_kind=version_counts_by_kind,
+                    repealed_documents_count=len(rep_list),
+                    repealed_total_versions=rep_total_versions,
+                    repealed_counts_by_kind=rep_counts,
+                    attachments_summary=active_att_summary,
+                    archive_attachments_summary=archive_att_summary,
+                ),
+                encoding="utf-8",
+            )
+
+            # Mandatory post-apply integrity gate before final commit (N-02).
+            import verify_archive as _verify_archive  # noqa: E402
+            v_check = _verify_archive.verify_archive(repo_dir)
+            if not v_check["ok"]:
+                raise RuntimeError(
+                    f"post-apply archive verification failed: {v_check['errors'][:5]}"
+                )
+
+            run_git(git_bin, ["add", "--", "index.json", "README.md"], cwd=repo_dir)
+            commit_msg = (
+                f"chore: {final_as_of} 기준 성남시 자치법규 동기화 인덱스 및 README 갱신"
+                if has_content_changes
+                else f"chore: {as_of} 동기화 상태(예정·보류·미확인) 갱신"
+            )
+            _commit_with_date(git_bin, repo_dir, commit_msg, as_of)
+            result["committed"] = True
+            return result
+        except BaseException:
+            subprocess.run([git_bin, "reset", "--hard", orig_head], cwd=repo_dir, capture_output=True, check=False)
+            subprocess.run([git_bin, "clean", "-fd"], cwd=repo_dir, capture_output=True, check=False)
+            raise
+    finally:
+        staged_root_obj.cleanup()
 
 
 def format_markdown_summary(result: dict) -> str:
@@ -2439,6 +2905,7 @@ def main() -> int:
             scheduled_rows=scheduled_rows,
             verify_hashes=args.verify_hashes,
             limit=args.limit,
+            repo_dir=repo_dir,
         )
         result = apply_sync_commits(repo_dir, index_data, plan, dry_run=args.dry_run)
         result["observed_at"] = now_kst_iso()

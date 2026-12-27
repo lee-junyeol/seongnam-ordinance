@@ -2,5 +2,12 @@
   "url": "https://www.elis.go.kr/alrpop/alrDtlsPop?alrNo=41130101250017&histNo=006",
   "sha256": "b6fa2a2953aabb1fd1744a25d1cb12c3f02fe14dbf9e0e966ee4fb4021beb2c3",
   "retrieved_at": "2026-12-18T16:18:13+00:00",
-  "path": "raw/elis/41130101250017-006.html"
+  "path": "raw/elis/41130101250017-006.html",
+  "id": "41130101250017",
+  "version": "006",
+  "kind": "조례",
+  "department": "의회사무국",
+  "amendment_date": "2026-04-30",
+  "change": "일부개정",
+  "as_of": "2026-12-19"
 }
