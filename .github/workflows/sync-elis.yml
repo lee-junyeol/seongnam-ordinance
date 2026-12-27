@@ -1,0 +1,64 @@
+name: Sync ELIS Ordinances
+
+on:
+  schedule:
+    # Daily at 09:00 KST (00:00 UTC)
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+    inputs:
+      as_of:
+        description: "기준일 (YYYY-MM-DD, 비워두면 오늘 KST)"
+        required: false
+        type: string
+      dry_run:
+        description: "커밋 없이 변경 계획만 확인"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-elis
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install dependencies
+        run: python -m pip install -r tools/requirements.txt
+
+      - name: Run incremental ELIS sync
+        env:
+          INPUT_AS_OF: ${{ inputs.as_of }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          args=(tools/sync_elis.py --repo-dir .)
+          if [ -n "$INPUT_AS_OF" ]; then
+            args+=(--as-of "$INPUT_AS_OF")
+          fi
+          if [ "$INPUT_DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          python "${args[@]}"
+
+      - name: Push new commits
+        if: ${{ inputs.dry_run != true }}
+        run: |
+          if [ -n "$(git rev-list origin/main..HEAD)" ]; then
+            git push origin HEAD:main
+          else
+            echo "No new commits to push."
+          fi

@@ -30,6 +30,19 @@
 - `공포일자`, `공포번호`, `시행일자`, `제개정구분`, `상태`, `기준일`
 - `elis_alr_no`, `elis_hist_no`, `연혁건수`, `원문_sha256`, `출처`
 
+## 자동 동기화 및 PR 검증 (GitHub Actions)
+
+- **일일 ELIS 동기화** (`.github/workflows/sync-elis.yml`): 매일 KST 09:00(UTC 00:00) 및 수동 실행(`workflow_dispatch`)으로 `tools/sync_elis.py`를 실행합니다. 신규·개정 판본(중간 연혁 포함)과 제명 변경·폐지 항목을 공포일자 커밋으로 증분 반영합니다.
+- **PR 검증 CI** (`.github/workflows/pr-check.yml`): `main` 대상 PR에서 `tools/check_pr.py`가 Frontmatter·경로·제목 정합성, 조문 번호 중복 및 항(`①②③...`) 순서, 내부 인용 및 성남시 자치법규 간 교차 인용을 자동 검사합니다.
+
+```bash
+# 로컬 증분 동기화 미리보기
+python tools/sync_elis.py --dry-run
+
+# 전체 자치법규 구조·인용 검사
+python tools/check_pr.py --all
+```
+
 ## 활용 예시
 
 ```bash
