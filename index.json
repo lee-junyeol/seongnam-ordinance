@@ -1,9 +1,11 @@
 {
+  "schema_version": "1.1.0",
   "mode": "history",
-  "as_of": "2026-12-19",
+  "as_of": "2026-12-28",
   "institution": "경기도 성남시",
+  "jurisdiction": "경기도 성남시",
   "total_documents": 950,
-  "total_versions": 3693,
+  "total_versions": 3698,
   "total_renames": 299,
   "counts_by_kind": {
     "조례": 701,
@@ -13,10 +15,10 @@
     "예규": 18
   },
   "version_counts_by_kind": {
-    "조례": 2491,
-    "규칙": 707,
+    "조례": 2493,
+    "규칙": 708,
     "의회규칙": 49,
-    "훈령": 410,
+    "훈령": 412,
     "예규": 36
   },
   "documents": [
@@ -27539,9 +27541,14 @@
       "number": "2061",
       "change": "일부개정",
       "status": "시행",
+      "doc_as_of": "2026-12-28",
       "history_count": 24,
-      "exported_versions": 24,
-      "sha256": "caec3bee1123f1861df8be5d9527f50ddaf487565f0a7f5c82bf1c89d9c4da6f",
+      "exported_versions": 25,
+      "sha256": "7447b09bfa78087f19e144d6157c0d96c22970980f42a07dc01a7a4f9da36ce4",
+      "markdown_sha256": "960e82edd88cf7adfdc7dfee722c5daccedeaa05edc25fe8fc7dd46db2c1ecf3",
+      "substantive_sha256": "7d8691a5818239fc4160eab108e7e99f05a5aa31626c84933f597bb2e88431ca",
+      "attachment_status": "partial",
+      "attachment_manifest_sha256": "4d72bedf2864fc9eaa7ef7c16c012a9e2e9fec7b276cb2a292421440b078abe4",
       "source_url": "https://www.elis.go.kr/alrpop/alrDtlsPop?alrNo=41130107222012&histNo=025",
       "path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/본문.md",
       "versions": [
@@ -27882,93 +27889,128 @@
           "previous_path": null,
           "markdown_sha256": "53b82424c6a9af5020a29003e6b1ac274ca037d8bb74ec431e3b0bb75af68d0c",
           "substantive_sha256": "dd3b99134c742ce83796c70e2505a817740dcf733a883a6b390c7f31bbed65ad"
+        },
+        {
+          "revision_seq": 25,
+          "revision_kind": "content_correction",
+          "version": "025",
+          "name": "성남시 회계관리에 관한 규칙",
+          "official_kind": "규칙",
+          "promulgated": "2025-03-10",
+          "effective": "2025-03-10",
+          "number": "2061",
+          "change": "일부개정",
+          "status": "시행",
+          "sha256": "7447b09bfa78087f19e144d6157c0d96c22970980f42a07dc01a7a4f9da36ce4",
+          "previous_raw_sha256": "caec3bee1123f1861df8be5d9527f50ddaf487565f0a7f5c82bf1c89d9c4da6f",
+          "markdown_sha256": "960e82edd88cf7adfdc7dfee722c5daccedeaa05edc25fe8fc7dd46db2c1ecf3",
+          "substantive_sha256": "7d8691a5818239fc4160eab108e7e99f05a5aa31626c84933f597bb2e88431ca",
+          "attachment_manifest_sha256": "4d72bedf2864fc9eaa7ef7c16c012a9e2e9fec7b276cb2a292421440b078abe4",
+          "attachments_zip_sha256": "a132e2f9b97069f3b2ce11756469ca9c7a67a7b89497419947a2fa220df75854",
+          "source_url": "https://www.elis.go.kr/alrpop/alrDtlsPop?alrNo=41130107222012&histNo=025",
+          "path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/본문.md",
+          "previous_path": null
         }
       ],
       "attachments": [
         {
           "filename": "[별표 1] 지방자치단체 회계관계 공무원 지정.hwpx",
+          "entry_id": "e001_11d03a0b421f",
+          "zip_original_name": "[별표 1] 지방자치단체 회계관계 공무원 지정.hwpx",
           "original_path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/별표/[별표 1] 지방자치단체 회계관계 공무원 지정.hwpx",
           "markdown_path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/별표/[별표 1] 지방자치단체 회계관계 공무원 지정.md",
+          "markdown_sha256": "71173515ee17633d63c165caa3ca00dfd390b08c1816444ee1a3914e7ee4461f",
           "size": 53715,
           "sha256": "11d03a0b421fc2747d7298310d8680c4d63d4a6e3ee6053825e8313584ac930a",
+          "detected_format": "hwpx",
           "extractor": "hwpx",
-          "status": "ok",
-          "markdown_sha256": "a606e43c1a6167cc14fa7c3eb722d73b2f5d2aaf514b26f70474452aa12d3e57",
+          "status": "partial",
           "source_alr_no": "41130107222012",
           "source_hist_no": "025",
-          "source_raw_sha256": "caec3bee1123f1861df8be5d9527f50ddaf487565f0a7f5c82bf1c89d9c4da6f"
+          "source_raw_sha256": "7447b09bfa78087f19e144d6157c0d96c22970980f42a07dc01a7a4f9da36ce4"
         },
         {
           "filename": "[별표 2] 제1관서 및 기타관서의 구분.hwp",
+          "entry_id": "e002_ed7b4dc289a9",
+          "zip_original_name": "[별표 2] 제1관서 및 기타관서의 구분.hwp",
           "original_path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/별표/[별표 2] 제1관서 및 기타관서의 구분.hwp",
           "markdown_path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/별표/[별표 2] 제1관서 및 기타관서의 구분.md",
+          "markdown_sha256": "9788bcd5175573b3658938d6c1fddfb9ee6ffe2f14825b69bb88ba935d93dfcb",
           "size": 24064,
           "sha256": "ed7b4dc289a9632bf708e775feafe6b38b269c865ade04542d469404cdec3a63",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "9788bcd5175573b3658938d6c1fddfb9ee6ffe2f14825b69bb88ba935d93dfcb",
           "source_alr_no": "41130107222012",
           "source_hist_no": "025",
-          "source_raw_sha256": "caec3bee1123f1861df8be5d9527f50ddaf487565f0a7f5c82bf1c89d9c4da6f"
+          "source_raw_sha256": "7447b09bfa78087f19e144d6157c0d96c22970980f42a07dc01a7a4f9da36ce4"
         },
         {
           "filename": "[별지 제1호서식] 예정가격조서(제8조제1항 관련).hwp",
+          "entry_id": "e003_a9ca6fd63e8c",
+          "zip_original_name": "[별지 제1호서식] 예정가격조서(제8조제1항 관련).hwp",
           "original_path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/별표/[별지 제1호서식] 예정가격조서(제8조제1항 관련).hwp",
           "markdown_path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/별표/[별지 제1호서식] 예정가격조서(제8조제1항 관련).md",
+          "markdown_sha256": "7f61a006e8c24e63b22f06350c770d25b325c69687e037bfa0c17731bc12f0df",
           "size": 28672,
           "sha256": "a9ca6fd63e8c66cea93274ce7ac179d7b41e5d67dcdd45226ee674c14bf9e35b",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "7f61a006e8c24e63b22f06350c770d25b325c69687e037bfa0c17731bc12f0df",
           "source_alr_no": "41130107222012",
           "source_hist_no": "025",
-          "source_raw_sha256": "caec3bee1123f1861df8be5d9527f50ddaf487565f0a7f5c82bf1c89d9c4da6f"
+          "source_raw_sha256": "7447b09bfa78087f19e144d6157c0d96c22970980f42a07dc01a7a4f9da36ce4"
         },
         {
           "filename": "[별지 제2호서식] 물품검사(수)조서(제9조제1항,2항 관련).hwp",
+          "entry_id": "e004_c5640575e0e9",
+          "zip_original_name": "[별지 제2호서식] 물품검사(수)조서(제9조제1항,2항 관련).hwp",
           "original_path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/별표/[별지 제2호서식] 물품검사(수)조서(제9조제1항,2항 관련).hwp",
           "markdown_path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/별표/[별지 제2호서식] 물품검사(수)조서(제9조제1항,2항 관련).md",
+          "markdown_sha256": "ce85ddf85fa09869ae0a73d06562c891e06b13c215e764fa33f6cf3e0e13629f",
           "size": 40960,
           "sha256": "c5640575e0e9cc8982072354473a4bd844efb296a23e9813fe30bca4074100ee",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "ce85ddf85fa09869ae0a73d06562c891e06b13c215e764fa33f6cf3e0e13629f",
           "source_alr_no": "41130107222012",
           "source_hist_no": "025",
-          "source_raw_sha256": "caec3bee1123f1861df8be5d9527f50ddaf487565f0a7f5c82bf1c89d9c4da6f"
+          "source_raw_sha256": "7447b09bfa78087f19e144d6157c0d96c22970980f42a07dc01a7a4f9da36ce4"
         },
         {
           "filename": "[별지 제3호서식] 기성부분검사(감독)조서(제9조제2항 관련).hwp",
+          "entry_id": "e005_a3183837e839",
+          "zip_original_name": "[별지 제3호서식] 기성부분검사(감독)조서(제9조제2항 관련).hwp",
           "original_path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/별표/[별지 제3호서식] 기성부분검사(감독)조서(제9조제2항 관련).hwp",
           "markdown_path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/별표/[별지 제3호서식] 기성부분검사(감독)조서(제9조제2항 관련).md",
+          "markdown_sha256": "2cc3e3a70e6b6a319cb8244964a254f431126f2226929d3d582f0691c345118b",
           "size": 71168,
           "sha256": "a3183837e8397af1fe478261e70670a4fe7207c3c392cece2819b3f40989de97",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "2cc3e3a70e6b6a319cb8244964a254f431126f2226929d3d582f0691c345118b",
           "source_alr_no": "41130107222012",
           "source_hist_no": "025",
-          "source_raw_sha256": "caec3bee1123f1861df8be5d9527f50ddaf487565f0a7f5c82bf1c89d9c4da6f"
+          "source_raw_sha256": "7447b09bfa78087f19e144d6157c0d96c22970980f42a07dc01a7a4f9da36ce4"
         },
         {
           "filename": "[별지 제4호서식] 준공검사(감독)조서(제9조제2항 관련).hwp",
+          "entry_id": "e006_93c08fb33421",
+          "zip_original_name": "[별지 제4호서식] 준공검사(감독)조서(제9조제2항 관련).hwp",
           "original_path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/별표/[별지 제4호서식] 준공검사(감독)조서(제9조제2항 관련).hwp",
           "markdown_path": "경기도/성남시/규칙/성남시 회계관리에 관한 규칙/별표/[별지 제4호서식] 준공검사(감독)조서(제9조제2항 관련).md",
+          "markdown_sha256": "b83ffcf96d645200e474dc8b5453ac8e941b296b0d838f3956a4a1e0a76e987e",
           "size": 69120,
           "sha256": "93c08fb3342109dc13a48a0ac4d2819d317fabacc9b27d8fbed43da9fe68e603",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "b83ffcf96d645200e474dc8b5453ac8e941b296b0d838f3956a4a1e0a76e987e",
           "source_alr_no": "41130107222012",
           "source_hist_no": "025",
-          "source_raw_sha256": "caec3bee1123f1861df8be5d9527f50ddaf487565f0a7f5c82bf1c89d9c4da6f"
+          "source_raw_sha256": "7447b09bfa78087f19e144d6157c0d96c22970980f42a07dc01a7a4f9da36ce4"
         }
       ],
-      "markdown_sha256": "53b82424c6a9af5020a29003e6b1ac274ca037d8bb74ec431e3b0bb75af68d0c",
-      "attachment_manifest_sha256": "4d72bedf2864fc9eaa7ef7c16c012a9e2e9fec7b276cb2a292421440b078abe4",
-      "attachment_status": "available",
-      "substantive_sha256": "dd3b99134c742ce83796c70e2505a817740dcf733a883a6b390c7f31bbed65ad",
-      "doc_as_of": "2026-12-19"
+      "attachments_zip_sha256": "a132e2f9b97069f3b2ce11756469ca9c7a67a7b89497419947a2fa220df75854"
     },
     {
       "id": "41130105264010",
@@ -48733,9 +48775,14 @@
       "number": "3396",
       "change": "일부개정",
       "status": "시행",
+      "doc_as_of": "2026-12-28",
       "history_count": 6,
-      "exported_versions": 6,
-      "sha256": "d5488b566ea5bb7ea6a11222cdfd58bdb28ab5a308c07c265c02d3cf7a6fee85",
+      "exported_versions": 7,
+      "sha256": "85b5cab7fbf25d6458d01d50735a9cb58654773ffc02a24ad805277d9cbcfcd0",
+      "markdown_sha256": "da1cb368323038917f353453d28efd9c073a5188d2095fca078429557d483db4",
+      "substantive_sha256": "92ee1a9e1fc3739eece1b514dadd35075efa3b0a2a3b2f2760fb81979cf15207",
+      "attachment_status": "available",
+      "attachment_manifest_sha256": "5b45eb825627f026fcef3b12fb05f8f488c2c1c7bb5b5fe916775a2190349936",
       "source_url": "https://www.elis.go.kr/alrpop/alrDtlsPop?alrNo=41130109231005&histNo=006",
       "path": "경기도/성남시/조례/성남시 도로복구 원인자부담금 징수 조례/본문.md",
       "versions": [
@@ -48824,54 +48871,80 @@
           "previous_path": null,
           "markdown_sha256": "e704fd901263e6bf5c3851c8b4db48661ac0f2453302a1b39f504a7c4515f9b1",
           "substantive_sha256": "3d8058fecf4597de1c34cc8a9ef6699e3d6936db0ede68cfa87360ef9038c1af"
+        },
+        {
+          "revision_seq": 7,
+          "revision_kind": "content_correction",
+          "version": "006",
+          "name": "성남시 도로복구 원인자부담금 징수 조례",
+          "official_kind": "조례",
+          "promulgated": "2019-09-09",
+          "effective": "2019-09-09",
+          "number": "3396",
+          "change": "일부개정",
+          "status": "시행",
+          "sha256": "85b5cab7fbf25d6458d01d50735a9cb58654773ffc02a24ad805277d9cbcfcd0",
+          "previous_raw_sha256": "d5488b566ea5bb7ea6a11222cdfd58bdb28ab5a308c07c265c02d3cf7a6fee85",
+          "markdown_sha256": "da1cb368323038917f353453d28efd9c073a5188d2095fca078429557d483db4",
+          "substantive_sha256": "92ee1a9e1fc3739eece1b514dadd35075efa3b0a2a3b2f2760fb81979cf15207",
+          "attachment_manifest_sha256": "5b45eb825627f026fcef3b12fb05f8f488c2c1c7bb5b5fe916775a2190349936",
+          "attachments_zip_sha256": "634c0f6c12ecd2c0a65db8a4add2224448cc0651ec01b9d1b36a5290f892080e",
+          "source_url": "https://www.elis.go.kr/alrpop/alrDtlsPop?alrNo=41130109231005&histNo=006",
+          "path": "경기도/성남시/조례/성남시 도로복구 원인자부담금 징수 조례/본문.md",
+          "previous_path": null
         }
       ],
       "attachments": [
         {
           "filename": "[별표 1] 도로복구공사굴착표준최적경사 및 복구비용산출방법.hwp",
+          "entry_id": "e001_d2d5a0170d55",
+          "zip_original_name": "[별표 1] 도로복구공사굴착표준최적경사 및 복구비용산출방법.hwp",
           "original_path": "경기도/성남시/조례/성남시 도로복구 원인자부담금 징수 조례/별표/[별표 1] 도로복구공사굴착표준최적경사 및 복구비용산출방법.hwp",
           "markdown_path": "경기도/성남시/조례/성남시 도로복구 원인자부담금 징수 조례/별표/[별표 1] 도로복구공사굴착표준최적경사 및 복구비용산출방법.md",
+          "markdown_sha256": "c3183b17de1d7dbedf8a9f0504bc23a940cdbc06dcf6ea80d233bf1ebfe09f45",
           "size": 531968,
           "sha256": "d2d5a0170d5534efa362186e9e29781004582dcb2d33660374ceb1591b1b2514",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "c3183b17de1d7dbedf8a9f0504bc23a940cdbc06dcf6ea80d233bf1ebfe09f45",
           "source_alr_no": "41130109231005",
           "source_hist_no": "006",
-          "source_raw_sha256": "d5488b566ea5bb7ea6a11222cdfd58bdb28ab5a308c07c265c02d3cf7a6fee85"
+          "source_raw_sha256": "85b5cab7fbf25d6458d01d50735a9cb58654773ffc02a24ad805277d9cbcfcd0"
         },
         {
           "filename": "[별표 2] 포장도로굴착직접복구표준단면.hwp",
+          "entry_id": "e002_37d1addba28e",
+          "zip_original_name": "[별표 2] 포장도로굴착직접복구표준단면.hwp",
           "original_path": "경기도/성남시/조례/성남시 도로복구 원인자부담금 징수 조례/별표/[별표 2] 포장도로굴착직접복구표준단면.hwp",
           "markdown_path": "경기도/성남시/조례/성남시 도로복구 원인자부담금 징수 조례/별표/[별표 2] 포장도로굴착직접복구표준단면.md",
+          "markdown_sha256": "5d2e069afd4efa5499b45441bdd9715f638fa78adeededc7ecdce803f2c7327e",
           "size": 16384,
           "sha256": "37d1addba28e4dd5119f81f2b7ccee8d79a616ee6dd04e1fc4ad7f3de7de311a",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "5d2e069afd4efa5499b45441bdd9715f638fa78adeededc7ecdce803f2c7327e",
           "source_alr_no": "41130109231005",
           "source_hist_no": "006",
-          "source_raw_sha256": "d5488b566ea5bb7ea6a11222cdfd58bdb28ab5a308c07c265c02d3cf7a6fee85"
+          "source_raw_sha256": "85b5cab7fbf25d6458d01d50735a9cb58654773ffc02a24ad805277d9cbcfcd0"
         },
         {
           "filename": "[별표 3] 도로굴착및복구공사시이행사항.hwp",
+          "entry_id": "e003_8c386934e22f",
+          "zip_original_name": "[별표 3] 도로굴착및복구공사시이행사항.hwp",
           "original_path": "경기도/성남시/조례/성남시 도로복구 원인자부담금 징수 조례/별표/[별표 3] 도로굴착및복구공사시이행사항.hwp",
           "markdown_path": "경기도/성남시/조례/성남시 도로복구 원인자부담금 징수 조례/별표/[별표 3] 도로굴착및복구공사시이행사항.md",
+          "markdown_sha256": "2459fc00c14565ac249aadf5e42116f754e8831daadc2dca7be684e86f856b54",
           "size": 14336,
           "sha256": "8c386934e22f503f16110de4d53820c8dd514fb0b749484c40e6f912b892f9df",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "2459fc00c14565ac249aadf5e42116f754e8831daadc2dca7be684e86f856b54",
           "source_alr_no": "41130109231005",
           "source_hist_no": "006",
-          "source_raw_sha256": "d5488b566ea5bb7ea6a11222cdfd58bdb28ab5a308c07c265c02d3cf7a6fee85"
+          "source_raw_sha256": "85b5cab7fbf25d6458d01d50735a9cb58654773ffc02a24ad805277d9cbcfcd0"
         }
       ],
-      "markdown_sha256": "e704fd901263e6bf5c3851c8b4db48661ac0f2453302a1b39f504a7c4515f9b1",
-      "attachment_manifest_sha256": "5b45eb825627f026fcef3b12fb05f8f488c2c1c7bb5b5fe916775a2190349936",
-      "attachment_status": "available",
-      "substantive_sha256": "3d8058fecf4597de1c34cc8a9ef6699e3d6936db0ede68cfa87360ef9038c1af",
-      "doc_as_of": "2026-12-19"
+      "attachments_zip_sha256": "634c0f6c12ecd2c0a65db8a4add2224448cc0651ec01b9d1b36a5290f892080e"
     },
     {
       "id": "41130109231040",
@@ -69903,9 +69976,14 @@
       "number": "3291",
       "change": "일부개정",
       "status": "시행",
+      "doc_as_of": "2026-12-28",
       "history_count": 2,
-      "exported_versions": 2,
-      "sha256": "968f971f401c44288bfb3fd85f7178f75ff47a239bcc29ffdba1a113426d845c",
+      "exported_versions": 3,
+      "sha256": "3bc38c0bf279f79a3e264dbabeb743d4980e01651e42dde116a6d47a24ae11b9",
+      "markdown_sha256": "9a5c6618a1ac712a19a0f64a4dc15d96cb260cf260fcd2f6cd02b75179df43d8",
+      "substantive_sha256": "5a96727ff64ec4f5acd148b7170f84d9fb97675506d612ef3d9adc0c1ed65d8b",
+      "attachment_status": "no_attachment",
+      "attachment_manifest_sha256": null,
       "source_url": "https://www.elis.go.kr/alrpop/alrDtlsPop?alrNo=41130105264044&histNo=004",
       "path": "경기도/성남시/조례/성남시 인권보장 및 증진에 관한 조례/본문.md",
       "versions": [
@@ -69938,12 +70016,29 @@
           "previous_path": null,
           "markdown_sha256": "e47cd8d2124ed612388017a1cd605fb713d670428b8f6f043e3daa5349b97625",
           "substantive_sha256": "87e5dd79649994741ccfd3a282843f9bf1506fcbb5e16687676ad1cd43850875"
+        },
+        {
+          "revision_seq": 3,
+          "revision_kind": "content_correction",
+          "version": "004",
+          "name": "성남시 인권보장 및 증진에 관한 조례",
+          "official_kind": "조례",
+          "promulgated": "2019-07-15",
+          "effective": "2019-07-15",
+          "number": "3291",
+          "change": "일부개정",
+          "status": "시행",
+          "sha256": "3bc38c0bf279f79a3e264dbabeb743d4980e01651e42dde116a6d47a24ae11b9",
+          "previous_raw_sha256": "968f971f401c44288bfb3fd85f7178f75ff47a239bcc29ffdba1a113426d845c",
+          "markdown_sha256": "9a5c6618a1ac712a19a0f64a4dc15d96cb260cf260fcd2f6cd02b75179df43d8",
+          "substantive_sha256": "5a96727ff64ec4f5acd148b7170f84d9fb97675506d612ef3d9adc0c1ed65d8b",
+          "attachment_manifest_sha256": null,
+          "attachments_zip_sha256": null,
+          "source_url": "https://www.elis.go.kr/alrpop/alrDtlsPop?alrNo=41130105264044&histNo=004",
+          "path": "경기도/성남시/조례/성남시 인권보장 및 증진에 관한 조례/본문.md",
+          "previous_path": null
         }
-      ],
-      "markdown_sha256": "e47cd8d2124ed612388017a1cd605fb713d670428b8f6f043e3daa5349b97625",
-      "attachment_status": "no_attachment",
-      "substantive_sha256": "87e5dd79649994741ccfd3a282843f9bf1506fcbb5e16687676ad1cd43850875",
-      "doc_as_of": "2026-12-19"
+      ]
     },
     {
       "id": "41130105212003",
@@ -99721,9 +99816,14 @@
       "number": "929",
       "change": "일부개정",
       "status": "시행",
+      "doc_as_of": "2026-12-28",
       "history_count": 7,
-      "exported_versions": 7,
-      "sha256": "fc66f6744c4a53c66a6eb2f18eb3717c502a23af5c99aba8449e6d1b92783a6b",
+      "exported_versions": 8,
+      "sha256": "1708aa5f4c90c2a992dedf340ae6217bf3841811c367f712ba2965da04d710c5",
+      "markdown_sha256": "0dce648a93acdefce96668a4874cd881d757cb167bbbf13ca62371ecf3cac051",
+      "substantive_sha256": "d4578f0f930b36656406809d8af03150dc7a1d8f0660fda753d45f33af6c4bd3",
+      "attachment_status": "available",
+      "attachment_manifest_sha256": "92301e815c2e63446089736cfa08780b556773736f91855e8c3f1381a6105640",
       "source_url": "https://www.elis.go.kr/alrpop/alrDtlsPop?alrNo=41130105211006&histNo=007",
       "path": "경기도/성남시/훈령/성남시 민원 처리 규정/본문.md",
       "versions": [
@@ -99826,132 +99926,176 @@
           "previous_path": null,
           "markdown_sha256": "f43c2bc14588c4ae760e3c000642d0de16741d7a4ebc3decdf586252ee8adbfd",
           "substantive_sha256": "0562587525e02f265138f0daab92361ff6452a64798155e9f07290ebd12b9651"
+        },
+        {
+          "revision_seq": 8,
+          "revision_kind": "content_correction",
+          "version": "007",
+          "name": "성남시 민원 처리 규정",
+          "official_kind": "훈령",
+          "promulgated": "2019-10-01",
+          "effective": "2019-10-01",
+          "number": "929",
+          "change": "일부개정",
+          "status": "시행",
+          "sha256": "1708aa5f4c90c2a992dedf340ae6217bf3841811c367f712ba2965da04d710c5",
+          "previous_raw_sha256": "fc66f6744c4a53c66a6eb2f18eb3717c502a23af5c99aba8449e6d1b92783a6b",
+          "markdown_sha256": "0dce648a93acdefce96668a4874cd881d757cb167bbbf13ca62371ecf3cac051",
+          "substantive_sha256": "d4578f0f930b36656406809d8af03150dc7a1d8f0660fda753d45f33af6c4bd3",
+          "attachment_manifest_sha256": "92301e815c2e63446089736cfa08780b556773736f91855e8c3f1381a6105640",
+          "attachments_zip_sha256": "c2b3547d6e160c8b64750e389d766a275f59b476c4fe676c2b1f4c9d27166d9d",
+          "source_url": "https://www.elis.go.kr/alrpop/alrDtlsPop?alrNo=41130105211006&histNo=007",
+          "path": "경기도/성남시/훈령/성남시 민원 처리 규정/본문.md",
+          "previous_path": null
         }
       ],
       "attachments": [
         {
           "filename": "[별표1] 민원문서 표시인.hwp",
+          "entry_id": "e001_a9f9c33e1827",
+          "zip_original_name": "[별표1] 민원문서 표시인.hwp",
           "original_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별표1] 민원문서 표시인.hwp",
           "markdown_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별표1] 민원문서 표시인.md",
+          "markdown_sha256": "d9e821fe13098fe60ef9d1ad6c54d3f8375f27a3859b92f3159877b8aa96b1af",
           "size": 14336,
           "sha256": "a9f9c33e1827583619d7d01cee187074778691b43421f5175c9eda5cf67c24f3",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "d9e821fe13098fe60ef9d1ad6c54d3f8375f27a3859b92f3159877b8aa96b1af",
           "source_alr_no": "41130105211006",
           "source_hist_no": "007",
-          "source_raw_sha256": "fc66f6744c4a53c66a6eb2f18eb3717c502a23af5c99aba8449e6d1b92783a6b"
+          "source_raw_sha256": "1708aa5f4c90c2a992dedf340ae6217bf3841811c367f712ba2965da04d710c5"
         },
         {
           "filename": "[별표2] 정보보호 요청 민원문서 고무인.hwp",
+          "entry_id": "e002_4212ea275728",
+          "zip_original_name": "[별표2] 정보보호 요청 민원문서 고무인.hwp",
           "original_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별표2] 정보보호 요청 민원문서 고무인.hwp",
           "markdown_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별표2] 정보보호 요청 민원문서 고무인.md",
+          "markdown_sha256": "5cb460917f1d6fa658ce6e05118641e43faaffb502682d4154d7687d5d10eb16",
           "size": 13824,
           "sha256": "4212ea275728e38bdc54fc78fbe0e75408b87a0b0b32d1152460ebdc891ea28d",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "5cb460917f1d6fa658ce6e05118641e43faaffb502682d4154d7687d5d10eb16",
           "source_alr_no": "41130105211006",
           "source_hist_no": "007",
-          "source_raw_sha256": "fc66f6744c4a53c66a6eb2f18eb3717c502a23af5c99aba8449e6d1b92783a6b"
+          "source_raw_sha256": "1708aa5f4c90c2a992dedf340ae6217bf3841811c367f712ba2965da04d710c5"
         },
         {
           "filename": "[별지 제1호서식] 민원문서재분류(이송)요구서.hwp",
+          "entry_id": "e003_dbc9989ba859",
+          "zip_original_name": "[별지 제1호서식] 민원문서재분류(이송)요구서.hwp",
           "original_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제1호서식] 민원문서재분류(이송)요구서.hwp",
           "markdown_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제1호서식] 민원문서재분류(이송)요구서.md",
+          "markdown_sha256": "bff6d7f8e8d53230115408ce35df5cccb7c47f9831e1f46465a59995f12f9695",
           "size": 15360,
           "sha256": "dbc9989ba8591dbcf3f5659d8e7a8eb0ca5eb819dbe7543b801280e4ac59ea10",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "bff6d7f8e8d53230115408ce35df5cccb7c47f9831e1f46465a59995f12f9695",
           "source_alr_no": "41130105211006",
           "source_hist_no": "007",
-          "source_raw_sha256": "fc66f6744c4a53c66a6eb2f18eb3717c502a23af5c99aba8449e6d1b92783a6b"
+          "source_raw_sha256": "1708aa5f4c90c2a992dedf340ae6217bf3841811c367f712ba2965da04d710c5"
         },
         {
           "filename": "[별지 제2호서식] 정보보호신청서.hwp",
+          "entry_id": "e004_914e25756ccf",
+          "zip_original_name": "[별지 제2호서식] 정보보호신청서.hwp",
           "original_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제2호서식] 정보보호신청서.hwp",
           "markdown_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제2호서식] 정보보호신청서.md",
+          "markdown_sha256": "d884794a8b450e15efc736c27057b84e94f812405ed222a48ee981a15be23098",
           "size": 17408,
           "sha256": "914e25756ccfbc3ea6ec42cf886404f2a0f07b8e53faecaf96dd9e85101bf1e1",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "d884794a8b450e15efc736c27057b84e94f812405ed222a48ee981a15be23098",
           "source_alr_no": "41130105211006",
           "source_hist_no": "007",
-          "source_raw_sha256": "fc66f6744c4a53c66a6eb2f18eb3717c502a23af5c99aba8449e6d1b92783a6b"
+          "source_raw_sha256": "1708aa5f4c90c2a992dedf340ae6217bf3841811c367f712ba2965da04d710c5"
         },
         {
           "filename": "[별지 제3호서식] 민원후견인지정통보서.hwp",
+          "entry_id": "e005_42a1db601dd4",
+          "zip_original_name": "[별지 제3호서식] 민원후견인지정통보서.hwp",
           "original_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제3호서식] 민원후견인지정통보서.hwp",
           "markdown_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제3호서식] 민원후견인지정통보서.md",
+          "markdown_sha256": "49ff1341ff6faa83d87c3bd2cf103649bf5e5124af0d242b4ea683ef2e4cf992",
           "size": 16896,
           "sha256": "42a1db601dd4517bc67aedd73db48650aa08ca3e238eebd43407c534c7e07b3b",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "49ff1341ff6faa83d87c3bd2cf103649bf5e5124af0d242b4ea683ef2e4cf992",
           "source_alr_no": "41130105211006",
           "source_hist_no": "007",
-          "source_raw_sha256": "fc66f6744c4a53c66a6eb2f18eb3717c502a23af5c99aba8449e6d1b92783a6b"
+          "source_raw_sha256": "1708aa5f4c90c2a992dedf340ae6217bf3841811c367f712ba2965da04d710c5"
         },
         {
           "filename": "[별지 제4호서식] 민원후견수행일지.hwp",
+          "entry_id": "e006_a2425f95248d",
+          "zip_original_name": "[별지 제4호서식] 민원후견수행일지.hwp",
           "original_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제4호서식] 민원후견수행일지.hwp",
           "markdown_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제4호서식] 민원후견수행일지.md",
+          "markdown_sha256": "64836595305cb4f8fce500cba29aabf0566f8ef3c511f4655ed1cbf12f537c77",
           "size": 18944,
           "sha256": "a2425f95248dd2fec373845c13b78038862ae0d740f0cbb78984724518a479a1",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "64836595305cb4f8fce500cba29aabf0566f8ef3c511f4655ed1cbf12f537c77",
           "source_alr_no": "41130105211006",
           "source_hist_no": "007",
-          "source_raw_sha256": "fc66f6744c4a53c66a6eb2f18eb3717c502a23af5c99aba8449e6d1b92783a6b"
+          "source_raw_sha256": "1708aa5f4c90c2a992dedf340ae6217bf3841811c367f712ba2965da04d710c5"
         },
         {
           "filename": "[별지 제5호서식] 민원실무심의회의견서.hwp",
+          "entry_id": "e007_9dd4c56534c0",
+          "zip_original_name": "[별지 제5호서식] 민원실무심의회의견서.hwp",
           "original_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제5호서식] 민원실무심의회의견서.hwp",
           "markdown_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제5호서식] 민원실무심의회의견서.md",
+          "markdown_sha256": "747eab67e5f8cebc124f8a98d25a899ae18b4870e5503e0b6d77da5aabd6f7c2",
           "size": 15872,
           "sha256": "9dd4c56534c0ce3d5fb48d19088a7f34a7cce21969f5a07c02dd88de47d847d4",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "747eab67e5f8cebc124f8a98d25a899ae18b4870e5503e0b6d77da5aabd6f7c2",
           "source_alr_no": "41130105211006",
           "source_hist_no": "007",
-          "source_raw_sha256": "fc66f6744c4a53c66a6eb2f18eb3717c502a23af5c99aba8449e6d1b92783a6b"
+          "source_raw_sha256": "1708aa5f4c90c2a992dedf340ae6217bf3841811c367f712ba2965da04d710c5"
         },
         {
           "filename": "[별지 제6호서식] 민원실무심의회 회의록.hwp",
+          "entry_id": "e008_fdb62a6579b0",
+          "zip_original_name": "[별지 제6호서식] 민원실무심의회 회의록.hwp",
           "original_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제6호서식] 민원실무심의회 회의록.hwp",
           "markdown_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제6호서식] 민원실무심의회 회의록.md",
+          "markdown_sha256": "fc3fda7ab8214421c9bc8223ced8278304764f9790020be819bb07aaa01e4e00",
           "size": 19456,
           "sha256": "fdb62a6579b070e887d4d0b5e2288d2ded82c7f301688366ec89c4f888af5e98",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "fc3fda7ab8214421c9bc8223ced8278304764f9790020be819bb07aaa01e4e00",
           "source_alr_no": "41130105211006",
           "source_hist_no": "007",
-          "source_raw_sha256": "fc66f6744c4a53c66a6eb2f18eb3717c502a23af5c99aba8449e6d1b92783a6b"
+          "source_raw_sha256": "1708aa5f4c90c2a992dedf340ae6217bf3841811c367f712ba2965da04d710c5"
         },
         {
           "filename": "[별지 제7호서식] 민원조정위원회심의서.hwp",
+          "entry_id": "e009_ed3c077d9ff2",
+          "zip_original_name": "[별지 제7호서식] 민원조정위원회심의서.hwp",
           "original_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제7호서식] 민원조정위원회심의서.hwp",
           "markdown_path": "경기도/성남시/훈령/성남시 민원 처리 규정/별표/[별지 제7호서식] 민원조정위원회심의서.md",
+          "markdown_sha256": "2fd6635b84fec45e65bbd3dc858753819fa8936653cf88d89948af51cb337060",
           "size": 18944,
           "sha256": "ed3c077d9ff2be9fe712780cd598db674970a1714ab9d5187427a4b2162ec41c",
+          "detected_format": "hwp5",
           "extractor": "hwp5html",
           "status": "ok",
-          "markdown_sha256": "2fd6635b84fec45e65bbd3dc858753819fa8936653cf88d89948af51cb337060",
           "source_alr_no": "41130105211006",
           "source_hist_no": "007",
-          "source_raw_sha256": "fc66f6744c4a53c66a6eb2f18eb3717c502a23af5c99aba8449e6d1b92783a6b"
+          "source_raw_sha256": "1708aa5f4c90c2a992dedf340ae6217bf3841811c367f712ba2965da04d710c5"
         }
       ],
-      "markdown_sha256": "f43c2bc14588c4ae760e3c000642d0de16741d7a4ebc3decdf586252ee8adbfd",
-      "attachment_manifest_sha256": "92301e815c2e63446089736cfa08780b556773736f91855e8c3f1381a6105640",
-      "attachment_status": "available",
-      "substantive_sha256": "0562587525e02f265138f0daab92361ff6452a64798155e9f07290ebd12b9651",
-      "doc_as_of": "2026-12-19"
+      "attachments_zip_sha256": "c2b3547d6e160c8b64750e389d766a275f59b476c4fe676c2b1f4c9d27166d9d"
     },
     {
       "id": "41130105207072",
@@ -105505,9 +105649,14 @@
       "number": "0295",
       "change": "일부개정",
       "status": "시행",
+      "doc_as_of": "2026-12-28",
       "history_count": 1,
-      "exported_versions": 1,
-      "sha256": "dc0797db1f805a0050992f6586f1d5f7b7364cf8885ea2f48a18fb946c6b63d9",
+      "exported_versions": 2,
+      "sha256": "b00e31d9750e1771d21dc8a6bf5f0981a828f6bca1c0aa6c17b6bdc9ec3a9f7d",
+      "markdown_sha256": "26b2bacc098d8df0bbadf3fede11bffd3d543b3bb3c5bac2b6e92a4e07c0e48d",
+      "substantive_sha256": "364d331e0a9328cabdeb4f607439d339ad228d73861a67a5f6fcf5395c78207e",
+      "attachment_status": "no_attachment",
+      "attachment_manifest_sha256": null,
       "source_url": "https://www.elis.go.kr/alrpop/alrDtlsPop?alrNo=41130108224025&histNo=001",
       "path": "경기도/성남시/훈령/성남시택지공영개발선수금규정/본문.md",
       "versions": [
@@ -105526,12 +105675,29 @@
           "previous_path": null,
           "markdown_sha256": "dca802d48eb29bc08ad629a226b14c6505068f874a417e4280feec6bb76b2d9a",
           "substantive_sha256": "d12a067f6c30b87f51fc79403d287226e494de71c812d6c40db2fb95718a135c"
+        },
+        {
+          "revision_seq": 2,
+          "revision_kind": "content_correction",
+          "version": "001",
+          "name": "성남시택지공영개발선수금규정",
+          "official_kind": "훈령",
+          "promulgated": "1991-01-03",
+          "effective": "1991-01-03",
+          "number": "0295",
+          "change": "일부개정",
+          "status": "시행",
+          "sha256": "b00e31d9750e1771d21dc8a6bf5f0981a828f6bca1c0aa6c17b6bdc9ec3a9f7d",
+          "previous_raw_sha256": "dc0797db1f805a0050992f6586f1d5f7b7364cf8885ea2f48a18fb946c6b63d9",
+          "markdown_sha256": "26b2bacc098d8df0bbadf3fede11bffd3d543b3bb3c5bac2b6e92a4e07c0e48d",
+          "substantive_sha256": "364d331e0a9328cabdeb4f607439d339ad228d73861a67a5f6fcf5395c78207e",
+          "attachment_manifest_sha256": null,
+          "attachments_zip_sha256": null,
+          "source_url": "https://www.elis.go.kr/alrpop/alrDtlsPop?alrNo=41130108224025&histNo=001",
+          "path": "경기도/성남시/훈령/성남시택지공영개발선수금규정/본문.md",
+          "previous_path": null
         }
-      ],
-      "markdown_sha256": "dca802d48eb29bc08ad629a226b14c6505068f874a417e4280feec6bb76b2d9a",
-      "attachment_status": "no_attachment",
-      "substantive_sha256": "d12a067f6c30b87f51fc79403d287226e494de71c812d6c40db2fb95718a135c",
-      "doc_as_of": "2026-12-19"
+      ]
     },
     {
       "id": "41130105264022",
@@ -123614,13 +123780,11 @@
       "hwp5html:ok": 1956,
       "hwp5txt:failed": 1,
       "hwp5txt:ok": 4,
-      "hwpx:ok": 95,
-      "hwpx:partial": 2,
+      "hwpx:ok": 94,
+      "hwpx:partial": 3,
       "txt:ok": 123
     }
   },
-  "schema_version": "1.1.0",
-  "jurisdiction": "경기도 성남시",
   "active_attachments_summary": {
     "scope": "active_only",
     "docs_with_attachments": 391,
@@ -123632,8 +123796,8 @@
       "hwp5html:ok": 1956,
       "hwp5txt:failed": 1,
       "hwp5txt:ok": 4,
-      "hwpx:ok": 95,
-      "hwpx:partial": 2,
+      "hwpx:ok": 94,
+      "hwpx:partial": 3,
       "txt:ok": 123
     }
   },
@@ -123655,13 +123819,11 @@
       "hwp5txt:failed": 1,
       "hwp5txt:ok": 4,
       "hwp:failed": 1,
-      "hwpx:ok": 95,
-      "hwpx:partial": 2,
+      "hwpx:ok": 94,
+      "hwpx:partial": 3,
       "txt:ok": 123
     }
   },
-  "unverified_missing": [],
-  "holds": [],
   "scheduled_versions": [
     {
       "id": "41130104201054",
@@ -123719,6 +123881,67 @@
       "version_text": "[시행 2027.04.26] (일부개정) 2026.10.26 조례 제4436호",
       "note": "Read-only SNLaw cached ELIS HTML verified; future legal commencement NOT confirmed.",
       "evidence_status": "verified_source_html"
+    }
+  ],
+  "unverified_missing": [],
+  "holds": [
+    {
+      "id": "41130105207049",
+      "version": "010",
+      "name": "성남시 정보공개 조례",
+      "reason": "partial_commencement_ambiguous",
+      "effective": "2021-10-25",
+      "promulgated": "2021-10-25"
+    },
+    {
+      "id": "41130105209027",
+      "version": "022",
+      "name": "성남시 지방공무원 인사 규칙",
+      "reason": "partial_commencement_ambiguous",
+      "effective": "2024-07-01",
+      "promulgated": "2024-07-01"
+    },
+    {
+      "id": "41130105210033",
+      "version": "008",
+      "name": "성남시 지방보조금 관리 조례",
+      "reason": "partial_commencement_ambiguous",
+      "effective": "2021-07-13",
+      "promulgated": "2021-06-21"
+    },
+    {
+      "id": "41130105212015",
+      "version": "007",
+      "name": "성남시 사이버보안 기본지침",
+      "reason": "partial_commencement_ambiguous",
+      "effective": "2026-08-31",
+      "promulgated": "2026-08-31"
+    },
+    {
+      "id": "41130105264004",
+      "version": "005",
+      "name": "성남시 마을공동체 만들기 조례",
+      "reason": "partial_commencement_ambiguous",
+      "effective": "2021-07-13",
+      "promulgated": "2021-06-21"
+    },
+    {
+      "id": "41130105264016",
+      "version": "005",
+      "name": "성남시 주민투표 조례",
+      "reason": "partial_commencement_ambiguous",
+      "effective": "2022-12-19",
+      "promulgated": "2022-12-19"
+    }
+  ],
+  "state_observed_as_of": "2026-12-28",
+  "state_history": [
+    {
+      "observed_as_of": "2026-12-28",
+      "scheduled_count": 3,
+      "unverified_missing_count": 0,
+      "holds_count": 6,
+      "kind": "content_and_state"
     }
   ],
   "provenance_semantics": {
